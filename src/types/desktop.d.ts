@@ -23,6 +23,9 @@ export interface PrintPrepDesktopBridge {
   onWhatsAppVisibilityChange: (callback: (visible: boolean) => void) => () => void;
   listPrinters: () => Promise<DesktopPrinterInfo[]>;
   getDownloadsPath: () => Promise<string>;
+  getAppUrl?: () => Promise<string>;
+  saveAndLoadAppUrl?: (url: string) => Promise<string | null>;
+  retryAppUrl?: () => Promise<string>;
 }
 
 declare global {

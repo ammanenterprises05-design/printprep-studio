@@ -10,7 +10,7 @@ const {
   shell,
 } = require('electron');
 
-const DEFAULT_APP_URL =
+const FALLBACK_DEFAULT_URL =
   process.env.PRINTPREP_URL ||
   'https://ais-pre-toxieqibd5q2dwigxe4xpv-999335282388.asia-northeast1.run.app/?studio=1';
 
@@ -39,6 +39,52 @@ let whatsappView = null;
 let printprepView = null;
 let whatsappVisible = true;
 let splitRatio = 0.38;
+let currentAppUrl = FALLBACK_DEFAULT_URL;
+let isShowingConnectPage = false;
+
+function getConfigPath() {
+  return path.join(app.getPath('userData'), 'config.json');
+}
+
+function loadSavedAppUrl() {
+  if (process.env.PRINTPREP_URL) return process.env.PRINTPREP_URL;
+  try {
+    const raw = fs.readFileSync(getConfigPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.appUrl === 'string' && /^https?:\/\//i.test(parsed.appUrl)) {
+      return parsed.appUrl;
+    }
+  } catch {
+    // No saved config yet
+  }
+  return FALLBACK_DEFAULT_URL;
+}
+
+function saveAppUrl(url) {
+  const cleaned = normalizeAppUrl(url);
+  if (!cleaned) return null;
+  currentAppUrl = cleaned;
+  try {
+    fs.mkdirSync(path.dirname(getConfigPath()), { recursive: true });
+    fs.writeFileSync(getConfigPath(), JSON.stringify({ appUrl: cleaned }, null, 2), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+  return cleaned;
+}
+
+function normalizeAppUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.searchParams.has('send') && !parsed.searchParams.has('studio')) {
+      parsed.searchParams.set('studio', '1');
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 function getDownloadsDir() {
   const dir = path.join(app.getPath('downloads'), 'PrintPrep-WhatsApp');
@@ -97,6 +143,21 @@ function isAllowedAuthPopup(targetUrl) {
   }
 }
 
+function showConnectPage({ status, error } = {}) {
+  if (!printprepView || printprepView.webContents.isDestroyed()) return;
+  isShowingConnectPage = true;
+  const query = { url: currentAppUrl };
+  if (status) query.status = String(status);
+  if (error) query.error = String(error);
+  void printprepView.webContents.loadFile(path.join(__dirname, 'connect.html'), { query });
+}
+
+function loadPrintPrepUrl(url) {
+  if (!printprepView || printprepView.webContents.isDestroyed()) return;
+  isShowingConnectPage = false;
+  void printprepView.webContents.loadURL(url);
+}
+
 function buildAppMenu() {
   const template = [
     {
@@ -135,9 +196,13 @@ function buildAppMenu() {
         },
         { type: 'separator' },
         {
+          label: 'Change PrintPrep Website URL...',
+          click: () => showConnectPage(),
+        },
+        {
           label: 'Reload PrintPrep Studio',
           accelerator: 'CmdOrCtrl+R',
-          click: () => printprepView?.webContents.reload(),
+          click: () => loadPrintPrepUrl(currentAppUrl),
         },
         {
           label: 'Reload WhatsApp Web',
@@ -160,6 +225,8 @@ function buildAppMenu() {
 }
 
 function createMainWindow() {
+  currentAppUrl = loadSavedAppUrl();
+
   const waSession = session.fromPartition('persist:whatsapp');
   const appSession = session.fromPartition('persist:printprep');
 
@@ -172,7 +239,7 @@ function createMainWindow() {
     minWidth: 1024,
     minHeight: 680,
     title: 'PrintPrep Studio — WhatsApp Desktop Split',
-    backgroundColor: '#0b132b',
+    backgroundColor: '#f1f5f9',
   });
 
   // Left Pane: Official WhatsApp Web (strictly isolated, NO Node/preload bridge)
@@ -196,8 +263,32 @@ function createMainWindow() {
     },
   });
 
+  whatsappView.setBackgroundColor('#ffffff');
+  printprepView.setBackgroundColor('#f1f5f9');
+
   mainWindow.contentView.addChildView(whatsappView);
   mainWindow.contentView.addChildView(printprepView);
+
+  // Detect HTTP 404/500 or network failure on PrintPrep pane and show setup page instead of blank screen
+  printprepView.webContents.on('did-navigate', (_event, url, httpResponseCode) => {
+    if (isShowingConnectPage || url.startsWith('file:')) return;
+    if (httpResponseCode && httpResponseCode >= 400) {
+      showConnectPage({ status: httpResponseCode });
+    }
+  });
+
+  printprepView.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3 || isShowingConnectPage) return;
+      if (validatedURL && validatedURL.startsWith('file:')) return;
+      showConnectPage({ error: `${errorDescription} (${errorCode})` });
+    }
+  );
+
+  printprepView.webContents.on('render-process-gone', (_event, details) => {
+    showConnectPage({ error: `Renderer stopped: ${details.reason}` });
+  });
 
   // Intercept WhatsApp Web downloads and push supported files straight into PrintPrep Studio
   waSession.on('will-download', (_event, item) => {
@@ -290,7 +381,7 @@ function createMainWindow() {
   layoutViews();
 
   void whatsappView.webContents.loadURL(WHATSAPP_URL);
-  void printprepView.webContents.loadURL(DEFAULT_APP_URL);
+  loadPrintPrepUrl(currentAppUrl);
 }
 
 ipcMain.handle('printprep:toggle-whatsapp', (_event, show) => {
@@ -319,6 +410,18 @@ ipcMain.handle('printprep:list-printers', async () => {
 });
 
 ipcMain.handle('printprep:get-downloads-path', () => getDownloadsDir());
+ipcMain.handle('printprep:get-app-url', () => currentAppUrl);
+ipcMain.handle('printprep:save-app-url', (_event, url) => {
+  const saved = saveAppUrl(url);
+  if (saved) {
+    loadPrintPrepUrl(saved);
+  }
+  return saved;
+});
+ipcMain.handle('printprep:retry-app-url', () => {
+  loadPrintPrepUrl(currentAppUrl);
+  return currentAppUrl;
+});
 
 app.whenReady().then(() => {
   createMainWindow();

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Connect PrintPrep Studio</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f1f5f9;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        color: #0f172a;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 480px;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 16px;
+        padding: 28px;
+        box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.16);
+      }
+      .badge {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #fef3c7;
+        color: #92400e;
+        font-size: 11px;
+        font-weight: 700;
+        margin-bottom: 12px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 800;
+        color: #0f172a;
+      }
+      p {
+        margin: 0 0 14px;
+        font-size: 13px;
+        line-height: 1.55;
+        color: #475569;
+      }
+      .err-box {
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #991b1b;
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 12px;
+        margin-bottom: 16px;
+        word-break: break-word;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 700;
+        margin-bottom: 6px;
+        color: #1e293b;
+      }
+      input {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #94a3b8;
+        border-radius: 10px;
+        font-size: 13px;
+        color: #0f172a;
+        outline: none;
+      }
+      input:focus {
+        border-color: #1d4ed8;
+        box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
+      }
+      .hint {
+        margin-top: 8px;
+        font-size: 11px;
+        color: #64748b;
+        line-height: 1.5;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 18px;
+      }
+      button {
+        flex: 1;
+        padding: 11px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        border: none;
+      }
+      .btn-primary {
+        background: #1d4ed8;
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: #1e40af;
+      }
+      .btn-secondary {
+        background: #e2e8f0;
+        color: #0f172a;
+      }
+      .btn-secondary:hover {
+        background: #cbd5e1;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">PrintPrep Studio Desktop</div>
+      <h1>PrintPrep வெப்சைட் இணைக்கவும்</h1>
+      <p>
+        தற்போது உள்ள லிங்க் திறக்க முடியவில்லை (Publish செய்யாத லிங்க் அல்லது இணையப் பிரச்னை). உங்கள்
+        <strong>PrintPrep Live / Published URL</strong>-ஐ கீழே பேஸ்ட் செய்து
+        <strong>Open &amp; Save</strong> அழுத்துங்கள்.
+      </p>
+      <div id="errBox" class="err-box" style="display: none"></div>
+      <form id="urlForm">
+        <label for="urlInput">PrintPrep Website URL</label>
+        <input
+          id="urlInput"
+          type="url"
+          placeholder="https://your-printprep-url.run.app/"
+          required
+        />
+        <div class="hint">
+          AI Studio-வில் <strong>Publish</strong> / <strong>Share</strong> செய்து கிடைக்கும் Live லிங்கை
+          ஒருமுறை சேமித்தால் போதும் — இனி ஒவ்வொரு முறையும் தானாக Shop Login திறக்கும்!
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn-primary">Open &amp; Save</button>
+          <button type="button" id="retryBtn" class="btn-secondary">Retry</button>
+        </div>
+      </form>
+    </div>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const urlInput = document.getElementById('urlInput');
+      const errBox = document.getElementById('errBox');
+      const urlForm = document.getElementById('urlForm');
+      const retryBtn = document.getElementById('retryBtn');
+
+      const initialUrl = params.get('url') || '';
+      const status = params.get('status') || '';
+      const err = params.get('error') || '';
+
+      urlInput.value = initialUrl;
+      if (status || err) {
+        errBox.style.display = 'block';
+        errBox.textContent = status
+          ? `Server returned HTTP ${status} for ${initialUrl}`
+          : `${err} (${initialUrl})`;
+      }
+
+      urlForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const raw = urlInput.value.trim();
+        if (!raw) return;
+        if (window.printprepDesktop?.saveAndLoadAppUrl) {
+          await window.printprepDesktop.saveAndLoadAppUrl(raw);
+        } else {
+          window.location.href = raw;
+        }
+      });
+
+      retryBtn.addEventListener('click', async () => {
+        if (window.printprepDesktop?.retryAppUrl) {
+          await window.printprepDesktop.retryAppUrl();
+        } else if (urlInput.value.trim()) {
+          window.location.href = urlInput.value.trim();
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -6,12 +6,14 @@ import {
   FileText,
   Images,
   Languages,
+  MonitorDown,
   Printer,
   ShieldCheck,
 } from 'lucide-react';
 import type { Lang } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { signInWithGoogle } from '../utils/firebase';
+import { WINDOWS_SETUP_EXE_URL } from '../constants/downloads';
 
 interface AuthGateProps {
   lang: Lang;
@@ -200,6 +202,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             >
               <span>{signingIn ? '...' : t.authGoogleBtn}</span>
             </button>
+
+            <a
+              href={WINDOWS_SETUP_EXE_URL}
+              download="PrintPrep-Studio-Setup.exe"
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+            >
+              <MonitorDown className="h-4 w-4 shrink-0 text-emerald-300" />
+              <span>
+                {lang === 'ta'
+                  ? 'Windows Desktop App (.exe) Download'
+                  : 'Download Windows App (.exe)'}
+              </span>
+            </a>
+            <p className="mt-2 text-center text-[11px] text-blue-200/85">
+              {lang === 'ta'
+                ? 'WhatsApp Web Split-Screen + ஆட்டோ Download இணைப்புடன்'
+                : 'Built-in WhatsApp Web split screen & auto file bridge'}
+            </p>
           </div>
         </div>
       </main>

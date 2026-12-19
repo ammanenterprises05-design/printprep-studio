@@ -20,6 +20,7 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  MonitorDown,
   Phone,
   Play,
   QrCode,
@@ -51,6 +52,7 @@ import {
   type ShopPrintRates,
 } from './types/print';
 import { TRANSLATIONS } from './utils/i18n';
+import { WINDOWS_SETUP_EXE_URL } from './constants/downloads';
 import {
   auth,
   checkIsAdmin,
@@ -2256,6 +2258,17 @@ export default function App() {
                   தமிழ்
                 </button>
               </div>
+
+              {!isDesktopApp && (
+                <a
+                  href={WINDOWS_SETUP_EXE_URL}
+                  download="PrintPrep-Studio-Setup.exe"
+                  className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 whitespace-nowrap"
+                >
+                  <MonitorDown className="h-3.5 w-3.5 shrink-0" />
+                  <span>{lang === 'ta' ? 'Windows App (.exe)' : 'Windows App (.exe)'}</span>
+                </a>
+              )}
 
               <PWAInstallButton lang={lang} variant="compact" />
 
