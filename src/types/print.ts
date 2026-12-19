@@ -1,0 +1,330 @@
+export type AppMode = 'idcard' | 'passport' | 'pdf' | 'excel' | 'photos';
+export type Lang = 'ta' | 'en';
+
+export interface CropRect {
+  /** Normalized 0..1 from left */
+  x: number;
+  /** Normalized 0..1 from top */
+  y: number;
+  /** Normalized 0..1 width */
+  width: number;
+  /** Normalized 0..1 height */
+  height: number;
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+/** 4 normalized corners in order: Top-Left, Top-Right, Bottom-Right, Bottom-Left */
+export type QuadCorners = [Point2D, Point2D, Point2D, Point2D];
+
+export type PaperSize = 'A4' | 'A3' | '4x6' | '5x7' | '6x8';
+
+export type FilterPreset = 'original' | 'auto-color' | 'xerox-bw' | 'enhanced';
+
+export interface ImageTransform {
+  crop: CropRect;
+  /** Optional 4-corner perspective quad; when set, overrides rectangular crop */
+  corners?: QuadCorners;
+  /** Orthogonal rotation in degrees: 0, 90, 180, 270 */
+  rotation: 0 | 90 | 180 | 270;
+  /** Fine straightening tilt in degrees: -10..10 */
+  tilt: number;
+  filter: FilterPreset;
+  /** Automatic color, white-balance, brightness, and contrast stretch */
+  autoColor?: boolean;
+  /** Brightness adjustment -40..40 */
+  brightness: number;
+  /** Contrast adjustment -40..40 */
+  contrast: number;
+}
+
+export interface IdCardSide {
+  id: 'front' | 'back';
+  fileName: string;
+  sourceDataUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  transform: ImageTransform;
+  croppedPreviewUrl: string;
+}
+
+export type IdCardSizePreset = 'standard' | 'large' | 'max' | 'custom';
+export type IdCardLayoutPreset = 'vertical' | 'horizontal';
+
+export interface IdCardSettings {
+  sizePreset: IdCardSizePreset;
+  scalePct: number; // 80..220 relative to standard 85.6 x 54 mm
+  layoutPreset: IdCardLayoutPreset;
+  copies: 1 | 2;
+  showCutMarks: boolean;
+  showLabels: boolean;
+  gapMm: number;
+}
+
+export interface PdfPageThumb {
+  pageNumber: number;
+  widthPt: number;
+  heightPt: number;
+  thumbnailUrl: string;
+  selected: boolean;
+  rotation: 0 | 90 | 180 | 270;
+}
+
+export interface PdfDocumentItem {
+  id: string;
+  fileName: string;
+  bytes: Uint8Array;
+  pages: PdfPageThumb[];
+}
+
+export type PdfPagesPerSheet = 1 | 2 | 4;
+
+export interface PdfSettings {
+  pagesPerSheet: PdfPagesPerSheet;
+  filter: FilterPreset;
+  trimMarginPct: number;
+  showBorders: boolean;
+}
+
+export interface ExcelSheetParsed {
+  name: string;
+  rows: string[][];
+  colWidthsPx: number[];
+}
+
+export type ExcelOrientation = 'auto' | 'portrait' | 'landscape';
+
+export interface ExcelSettings {
+  orientation: ExcelOrientation;
+  fitAllColumns: boolean;
+  fitEntireSheet: boolean;
+  repeatHeader: boolean;
+  showGridlines: boolean;
+  fontScale: number; // 0.75..1.2
+  marginMm: number;
+}
+
+export interface PhotoItem {
+  id: string;
+  fileName: string;
+  sourceDataUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  transform: ImageTransform;
+  croppedPreviewUrl: string;
+  copies: number;
+}
+
+export type PhotoLayoutPreset = '1-up' | '2-up' | '4-up' | '6-up' | '8-up' | 'passport';
+
+export type PhotoPrintSizePreset =
+  | 'auto-grid'
+  | '3.5x5'
+  | '4x6'
+  | '5x7'
+  | 'passport-35x45'
+  | 'custom';
+
+export interface PhotoSettings {
+  sheetSize: PaperSize;
+  preset: PhotoLayoutPreset;
+  photoSizePreset: PhotoPrintSizePreset;
+  customWidthMm: number;
+  customHeightMm: number;
+  fitMode: 'contain' | 'cover';
+  showCutMarks: boolean;
+  marginMm: number;
+  gapMm: number;
+}
+
+export type PassportPresetId =
+  | 'in-passport'
+  | 'in-stamp'
+  | 'in-pan'
+  | 'us-passport'
+  | 'uk-eu-passport'
+  | 'ca-passport'
+  | 'my-passport'
+  | 'cn-passport'
+  | 'jp-passport'
+  | 'custom';
+
+export interface PassportPhotoSettings {
+  presetId: PassportPresetId;
+  customWidthMm: number;
+  customHeightMm: number;
+  sheetSize: PaperSize;
+  orientation: 'auto' | 'portrait' | 'landscape';
+  gapMm: number;
+  marginMm: number;
+  showCutMarks: boolean;
+  showBorder: boolean;
+  packOnSingleSheet: boolean;
+}
+
+export interface PreparedA4Sheet {
+  id: string;
+  label: string;
+  /** High-resolution JPEG/PNG data URL representing the exact paper page */
+  dataUrl: string;
+  orientation: 'portrait' | 'landscape';
+  paperSize: PaperSize;
+}
+
+export interface PrinterDevice {
+  id: string;
+  name: string;
+  kind: 'system' | 'usb' | 'saved';
+  subtitle: string;
+  defaultPaper: PaperSize;
+  defaultColor: 'color' | 'bw';
+  defaultMarginMm: number;
+}
+
+export type ShopStatus = 'trial' | 'active' | 'expired' | 'suspended';
+export type PlanName = 'trial-3d' | 'monthly' | 'quarterly' | 'yearly' | 'custom';
+export type PaidPlanOption = 'monthly' | 'quarterly' | 'yearly';
+
+export interface ShopAccount {
+  uid: string;
+  email: string;
+  displayName: string;
+  ownerName: string;
+  shopName: string;
+  phone: string;
+  address: string;
+  profileCompleted: boolean;
+  activeSessionId: string;
+  deskCode: string;
+  deskSecret: string;
+  status: ShopStatus;
+  planName: PlanName;
+  subscriptionExpiresAtMs: number;
+  lastKeyUsed: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SubscriptionRequest {
+  requestId: string;
+  shopUid: string;
+  shopEmail: string;
+  ownerName: string;
+  shopName: string;
+  phone: string;
+  address: string;
+  planRequested: PaidPlanOption;
+  paymentMethodNote: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ActivationKey {
+  code: string;
+  durationDays: number;
+  planName: 'monthly' | 'quarterly' | 'yearly' | 'custom';
+  note: string;
+  used: boolean;
+  usedByUid: string;
+  usedByEmail: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface AppConfig {
+  adminContactPhone: string;
+  upiId: string;
+  monthlyPriceInr: number;
+  quarterlyPriceInr: number;
+  yearlyPriceInr: number;
+  trialDays: number;
+  supportNote: string;
+}
+
+export interface ShopPrintRates {
+  shopUid: string;
+  idCardColorRateInr: number;
+  idCardBwRateInr: number;
+  bwPageRateInr: number;
+  colorPageRateInr: number;
+  passportSheetRateInr: number;
+  photoSheetRateInr: number;
+  ratesConfigured: boolean;
+  updatedAtMs: number;
+}
+
+export type PrintEarningSource = 'qr' | 'studio' | 'manual';
+export type PrintEarningCategory =
+  | 'idcard'
+  | 'passport'
+  | 'pdf'
+  | 'excel'
+  | 'photos'
+  | 'mixed';
+
+export interface PrintEarningEntry {
+  entryId: string;
+  shopUid: string;
+  shopName: string;
+  shopEmail: string;
+  customerName: string;
+  source: PrintEarningSource;
+  category: PrintEarningCategory;
+  colorMode: 'color' | 'bw';
+  sheetCount: number;
+  itemSummary: string;
+  amountInr: number;
+  dayKey: string;
+  monthKey: string;
+  createdAtMs: number;
+}
+
+export interface EffectiveAccessState {
+  allowed: boolean;
+  state: 'admin' | 'trial' | 'active' | 'expired' | 'suspended';
+  remainingMs: number;
+  trialEndsAtMs: number;
+  activeEndsAtMs: number;
+}
+
+export const DEFAULT_CROP: CropRect = { x: 0, y: 0, width: 1, height: 1 };
+
+export const DEFAULT_TRANSFORM: ImageTransform = {
+  crop: { ...DEFAULT_CROP },
+  rotation: 0,
+  tilt: 0,
+  filter: 'original',
+  autoColor: false,
+  brightness: 0,
+  contrast: 0,
+};
+
+export interface LiveCustomerJobFileMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  pageCount?: number;
+}
+
+export interface LiveCustomerJobFile extends LiveCustomerJobFileMeta {
+  dataBase64: string;
+}
+
+export interface LiveCustomerJobMeta {
+  jobId: string;
+  customerName: string;
+  printColor: 'color' | 'bw';
+  copies: number;
+  createdAtMs: number;
+  files: LiveCustomerJobFileMeta[];
+}
+
+export interface LiveCustomerJobPayload extends LiveCustomerJobMeta {
+  files: LiveCustomerJobFile[];
+}

@@ -1,0 +1,6 @@
+{
+  "name": "A4 PrintPrep Studio",
+  "description": "Smart A4 print alignment, ID card front/back arranger, PDF page selector, Excel A4 auto-fit, and multi-photo sheet builder for Xerox & print shops.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,39 @@
+{
+  "name": "printprep-desktop",
+  "productName": "PrintPrep Studio Desktop",
+  "version": "1.0.0",
+  "description": "Windows desktop split-pane wrapper combining WhatsApp Web (left) with PrintPrep Studio (right) and automatic download-to-studio bridge.",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.printprep.studio.desktop",
+    "productName": "PrintPrep Studio",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "PrintPrep-Studio-Setup.exe"
+    },
+    "portable": {
+      "artifactName": "PrintPrep-Studio-Portable.exe"
+    }
+  }
+}

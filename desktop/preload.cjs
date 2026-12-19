@@ -1,0 +1,23 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('printprepDesktop', {
+  isDesktop: true,
+  appVersion: '1.0.0',
+  onIncomingFile: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('printprep:incoming-file', listener);
+    return () => ipcRenderer.removeListener('printprep:incoming-file', listener);
+  },
+  toggleWhatsApp: (show) => ipcRenderer.invoke('printprep:toggle-whatsapp', show),
+  getWhatsAppVisible: () => ipcRenderer.invoke('printprep:get-whatsapp-visible'),
+  setSplitRatio: (ratio) => ipcRenderer.invoke('printprep:set-split-ratio', ratio),
+  onWhatsAppVisibilityChange: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, visible) => callback(Boolean(visible));
+    ipcRenderer.on('printprep:whatsapp-visibility', listener);
+    return () => ipcRenderer.removeListener('printprep:whatsapp-visibility', listener);
+  },
+  listPrinters: () => ipcRenderer.invoke('printprep:list-printers'),
+  getDownloadsPath: () => ipcRenderer.invoke('printprep:get-downloads-path'),
+});
