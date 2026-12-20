@@ -27,8 +27,8 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
-  ActivationKey,
   AppConfig,
+  DeviceSession,
   EffectiveAccessState,
   PaidPlanOption,
   PlanName,
@@ -44,9 +44,7 @@ import {
   BLUEPRINT_LIMITS,
   clampInt,
   clampStr,
-  generateActivationCode,
   generateSafeId,
-  normalizeActivationCode,
 } from './validation';
 
 const app = initializeApp(firebaseConfig);
@@ -65,7 +63,60 @@ export const BOOTSTRAP_ADMIN_EMAIL = 'ammanenterprises05@gmail.com';
 export const TRIAL_DURATION_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_STORAGE_KEY = 'pps_active_session_id';
+const DEVICE_ID_STORAGE_KEY = 'pps_device_id_v1';
 let pendingFreshLoginClaim = false;
+
+export function getOrCreateDeviceId(): string {
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && BLUEPRINT_LIMITS.idPattern.test(existing) && existing.length <= 64) {
+      return existing;
+    }
+  } catch {
+    // Ignore storage read error
+  }
+  const fresh = (
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `DEV-${crypto.randomUUID()}`
+      : `DEV-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  )
+    .replace(/[^a-zA-Z0-9_\-]/g, '')
+    .slice(0, BLUEPRINT_LIMITS.sessionIdMax);
+  try {
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, fresh);
+  } catch {
+    // Ignore storage write error
+  }
+  return fresh;
+}
+
+export function detectDeviceLabel(): string {
+  if (typeof window === 'undefined') return 'Counter PC';
+  const isDesktop = Boolean(window.printprepDesktop?.isDesktop);
+  const ua = navigator.userAgent || '';
+  const os = /Windows/i.test(ua)
+    ? 'Windows PC'
+    : /Mac OS|Macintosh/i.test(ua)
+    ? 'Mac'
+    : /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad/i.test(ua)
+    ? 'iOS'
+    : /Linux/i.test(ua)
+    ? 'Linux PC'
+    : 'Computer';
+  if (isDesktop) return clampStr(`${os} · Desktop App`, BLUEPRINT_LIMITS.deviceLabelMax);
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+    ? 'Chrome'
+    : /Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua)
+    ? 'Safari'
+    : 'Browser';
+  return clampStr(`${os} · ${browser}`, BLUEPRINT_LIMITS.deviceLabelMax);
+}
 
 function createSessionToken(): string {
   const raw =
@@ -151,6 +202,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   monthlyPriceInr: 199,
   quarterlyPriceInr: 499,
   yearlyPriceInr: 1499,
+  addonMonthlyPriceInr: 99,
+  addonYearlyPriceInr: 799,
   trialDays: 3,
   supportNote:
     'Transfer via GPay / PhonePe / Cash and submit a Manual Activation Request, or enter an Activation Code shared by Admin.',
@@ -254,8 +307,28 @@ function mapShopDoc(data: Record<string, unknown>, id: string): ShopAccount {
     planName: (data.planName as PlanName) ?? 'trial-3d',
     subscriptionExpiresAtMs: Number(data.subscriptionExpiresAtMs ?? 0),
     lastKeyUsed: String(data.lastKeyUsed ?? ''),
+    maxDevices: clampInt(
+      data.maxDevices,
+      BLUEPRINT_LIMITS.maxDevicesMin,
+      BLUEPRINT_LIMITS.maxDevicesMax,
+      1
+    ),
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+function mapDeviceSessionDoc(
+  data: Record<string, unknown>,
+  id: string,
+  shopUid: string
+): DeviceSession {
+  return {
+    deviceId: String(data.deviceId ?? id),
+    shopUid: String(data.shopUid ?? shopUid),
+    label: String(data.label ?? 'Counter PC'),
+    createdAtMs: tsToMs(data.createdAt),
+    lastSeenAtMs: tsToMs(data.lastSeenAt),
   };
 }
 
@@ -275,21 +348,6 @@ function mapRequestDoc(
     paymentMethodNote: String(data.paymentMethodNote ?? ''),
     status: (data.status as 'pending' | 'approved' | 'rejected') ?? 'pending',
     adminNote: String(data.adminNote ?? ''),
-    createdAtMs: tsToMs(data.createdAt),
-    updatedAtMs: tsToMs(data.updatedAt),
-  };
-}
-
-function mapKeyDoc(data: Record<string, unknown>, id: string): ActivationKey {
-  return {
-    code: String(data.code ?? id),
-    durationDays: Number(data.durationDays ?? 30),
-    planName:
-      (data.planName as 'monthly' | 'quarterly' | 'yearly' | 'custom') ?? 'monthly',
-    note: String(data.note ?? ''),
-    used: Boolean(data.used),
-    usedByUid: String(data.usedByUid ?? ''),
-    usedByEmail: String(data.usedByEmail ?? ''),
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
@@ -427,6 +485,7 @@ export async function ensureShopAccount(user: User): Promise<{
       planName: 'trial-3d',
       subscriptionExpiresAtMs: 0,
       lastKeyUsed: '',
+      maxDevices: 1,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -458,6 +517,7 @@ export async function ensureShopAccount(user: User): Promise<{
       planName: 'trial-3d',
       subscriptionExpiresAtMs: 0,
       lastKeyUsed: '',
+      maxDevices: 1,
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
     },
@@ -491,6 +551,127 @@ export async function refreshShopAccount(uid: string): Promise<ShopAccount | nul
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+export async function listShopDeviceSessions(uid: string): Promise<DeviceSession[]> {
+  const path = `shops/${uid}/sessions`;
+  try {
+    const q = query(collection(db, 'shops', uid, 'sessions'), limit(25));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapDeviceSessionDoc(d.data(), d.id, uid))
+      .sort((a, b) => a.lastSeenAtMs - b.lastSeenAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function claimDeviceSession(
+  uid: string,
+  maxDevices: number,
+  options?: { replaceOldest?: boolean }
+): Promise<{
+  allowed: boolean;
+  currentDeviceId: string;
+  sessions: DeviceSession[];
+}> {
+  const currentDeviceId = getOrCreateDeviceId();
+  const safeLimit = clampInt(
+    maxDevices,
+    BLUEPRINT_LIMITS.maxDevicesMin,
+    BLUEPRINT_LIMITS.maxDevicesMax,
+    1
+  );
+  const label = detectDeviceLabel();
+  const sessions = await listShopDeviceSessions(uid);
+  const existingSelf = sessions.find((s) => s.deviceId === currentDeviceId);
+  const selfRef = doc(db, 'shops', uid, 'sessions', currentDeviceId);
+
+  if (existingSelf) {
+    try {
+      await updateDoc(selfRef, {
+        label,
+        lastSeenAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal heartbeat refresh error
+    }
+    return { allowed: true, currentDeviceId, sessions };
+  }
+
+  let others = sessions.filter((s) => s.deviceId !== currentDeviceId);
+  if (others.length >= safeLimit) {
+    if (!options?.replaceOldest) {
+      return { allowed: false, currentDeviceId, sessions: others };
+    }
+    const toRemoveCount = others.length - safeLimit + 1;
+    const toRemove = others.slice(0, toRemoveCount);
+    for (const old of toRemove) {
+      try {
+        await deleteDoc(doc(db, 'shops', uid, 'sessions', old.deviceId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `shops/${uid}/sessions/${old.deviceId}`);
+      }
+    }
+    others = others.slice(toRemoveCount);
+  }
+
+  try {
+    await setDoc(selfRef, {
+      deviceId: currentDeviceId,
+      shopUid: uid,
+      label,
+      createdAt: serverTimestamp(),
+      lastSeenAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `shops/${uid}/sessions/${currentDeviceId}`);
+  }
+
+  return {
+    allowed: true,
+    currentDeviceId,
+    sessions: [
+      ...others,
+      {
+        deviceId: currentDeviceId,
+        shopUid: uid,
+        label,
+        createdAtMs: Date.now(),
+        lastSeenAtMs: Date.now(),
+      },
+    ],
+  };
+}
+
+export async function releaseDeviceSession(uid: string): Promise<void> {
+  const deviceId = getOrCreateDeviceId();
+  try {
+    await deleteDoc(doc(db, 'shops', uid, 'sessions', deviceId));
+  } catch {
+    // Non-fatal on sign out
+  }
+}
+
+export function subscribeToOwnDeviceSession(
+  uid: string,
+  deviceId: string,
+  onRevoked: () => void
+): () => void {
+  let seenExists = false;
+  return onSnapshot(
+    doc(db, 'shops', uid, 'sessions', deviceId),
+    (snap) => {
+      if (snap.exists()) {
+        seenExists = true;
+      } else if (seenExists) {
+        onRevoked();
+      }
+    },
+    () => {
+      // Ignore transient listener errors
+    }
+  );
 }
 
 export async function updateShopProfile(
@@ -540,6 +721,8 @@ export async function getAppConfig(): Promise<AppConfig> {
       monthlyPriceInr: Number(d.monthlyPriceInr ?? 199),
       quarterlyPriceInr: Number(d.quarterlyPriceInr ?? 499),
       yearlyPriceInr: Number(d.yearlyPriceInr ?? 1499),
+      addonMonthlyPriceInr: Number(d.addonMonthlyPriceInr ?? 99),
+      addonYearlyPriceInr: Number(d.addonYearlyPriceInr ?? 799),
       trialDays: Number(d.trialDays ?? 3),
       supportNote: String(d.supportNote ?? DEFAULT_APP_CONFIG.supportNote),
     };
@@ -640,78 +823,6 @@ export async function fetchMySubscriptionRequests(
   }
 }
 
-export async function redeemActivationKey(
-  shop: ShopAccount,
-  rawCode: string
-): Promise<ShopAccount> {
-  const code = normalizeActivationCode(rawCode);
-  if (
-    code.length < BLUEPRINT_LIMITS.codeMin ||
-    !BLUEPRINT_LIMITS.idPattern.test(code)
-  ) {
-    throw new Error('KEY_INVALID_FORMAT');
-  }
-
-  const keyPath = `activationKeys/${code}`;
-  const keyRef = doc(db, 'activationKeys', code);
-  let keyData: ActivationKey;
-  try {
-    const keySnap = await getDoc(keyRef);
-    if (!keySnap.exists()) {
-      throw new Error('KEY_NOT_FOUND');
-    }
-    keyData = mapKeyDoc(keySnap.data(), keySnap.id);
-  } catch (error) {
-    if (error instanceof Error && error.message === 'KEY_NOT_FOUND') throw error;
-    handleFirestoreError(error, OperationType.GET, keyPath);
-  }
-
-  if (keyData.used) {
-    throw new Error('KEY_ALREADY_USED');
-  }
-
-  const now = Date.now();
-  const baseStart =
-    shop.subscriptionExpiresAtMs > now ? shop.subscriptionExpiresAtMs : now;
-  const newExpiresMs = baseStart + keyData.durationDays * DAY_MS;
-
-  const shopPath = `shops/${shop.uid}`;
-  const shopRef = doc(db, 'shops', shop.uid);
-
-  const batch = writeBatch(db);
-  batch.update(keyRef, {
-    used: true,
-    usedByUid: shop.uid,
-    usedByEmail: clampStr(shop.email, BLUEPRINT_LIMITS.emailMax),
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(shopRef, {
-    status: 'active',
-    planName: keyData.planName,
-    subscriptionExpiresAtMs: newExpiresMs,
-    lastKeyUsed: code,
-    updatedAt: serverTimestamp(),
-  });
-
-  try {
-    await batch.commit();
-    const updatedShop = await getDoc(shopRef);
-    if (updatedShop.exists()) {
-      return mapShopDoc(updatedShop.data(), updatedShop.id);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${keyPath} + ${shopPath}`);
-  }
-
-  return {
-    ...shop,
-    status: 'active',
-    planName: keyData.planName,
-    subscriptionExpiresAtMs: newExpiresMs,
-    lastKeyUsed: code,
-  };
-}
-
 export function computeEffectiveAccess(
   shop: ShopAccount | null,
   isAdmin: boolean,
@@ -801,17 +912,6 @@ export async function adminListRequests(): Promise<SubscriptionRequest[]> {
   }
 }
 
-export async function adminListKeys(): Promise<ActivationKey[]> {
-  const path = 'activationKeys';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapKeyDoc(d.data(), d.id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
 export async function adminUpdateShopSubscription(
   uid: string,
   updates: {
@@ -831,6 +931,39 @@ export async function adminUpdateShopSubscription(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function adminUpdateShopMaxDevices(
+  uid: string,
+  maxDevices: number
+): Promise<void> {
+  const path = `shops/${uid}`;
+  const safeMax = clampInt(
+    maxDevices,
+    BLUEPRINT_LIMITS.maxDevicesMin,
+    BLUEPRINT_LIMITS.maxDevicesMax,
+    1
+  );
+  try {
+    await updateDoc(doc(db, 'shops', uid), {
+      maxDevices: safeMax,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminResetShopSessions(uid: string): Promise<number> {
+  const sessions = await listShopDeviceSessions(uid);
+  for (const s of sessions) {
+    try {
+      await deleteDoc(doc(db, 'shops', uid, 'sessions', s.deviceId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `shops/${uid}/sessions/${s.deviceId}`);
+    }
+  }
+  return sessions.length;
 }
 
 export async function adminApproveRequest(params: {
@@ -901,63 +1034,6 @@ export async function adminRejectRequest(
   }
 }
 
-export async function adminCreateActivationKey(params: {
-  customCode?: string;
-  durationDays: number;
-  planName: 'monthly' | 'quarterly' | 'yearly' | 'custom';
-  note: string;
-}): Promise<ActivationKey> {
-  const code = params.customCode?.trim()
-    ? normalizeActivationCode(params.customCode)
-    : generateActivationCode();
-  const finalCode =
-    code.length >= BLUEPRINT_LIMITS.codeMin ? code : generateActivationCode();
-  const path = `activationKeys/${finalCode}`;
-  const durationDays = clampInt(
-    params.durationDays,
-    BLUEPRINT_LIMITS.durationMin,
-    BLUEPRINT_LIMITS.durationMax,
-    30
-  );
-  const cleanNote = clampStr(params.note, BLUEPRINT_LIMITS.keyNoteMax);
-
-  try {
-    await setDoc(doc(db, 'activationKeys', finalCode), {
-      code: finalCode,
-      durationDays,
-      planName: params.planName,
-      note: cleanNote,
-      used: false,
-      usedByUid: '',
-      usedByEmail: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return {
-      code: finalCode,
-      durationDays,
-      planName: params.planName,
-      note: cleanNote,
-      used: false,
-      usedByUid: '',
-      usedByEmail: '',
-      createdAtMs: Date.now(),
-      updatedAtMs: Date.now(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function adminDeleteActivationKey(code: string): Promise<void> {
-  const path = `activationKeys/${code}`;
-  try {
-    await deleteDoc(doc(db, 'activationKeys', code));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
 export async function adminSaveAppConfig(config: AppConfig): Promise<void> {
   const path = 'appSettings/config';
   try {
@@ -984,6 +1060,18 @@ export async function adminSaveAppConfig(config: AppConfig): Promise<void> {
         0,
         BLUEPRINT_LIMITS.priceMaxYearly,
         1499
+      ),
+      addonMonthlyPriceInr: clampInt(
+        config.addonMonthlyPriceInr,
+        0,
+        BLUEPRINT_LIMITS.priceMaxMonthly,
+        99
+      ),
+      addonYearlyPriceInr: clampInt(
+        config.addonYearlyPriceInr,
+        0,
+        BLUEPRINT_LIMITS.priceMaxYearly,
+        799
       ),
       trialDays: clampInt(
         config.trialDays,

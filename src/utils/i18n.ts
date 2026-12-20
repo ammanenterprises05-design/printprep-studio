@@ -172,8 +172,12 @@ export interface Translations {
   networkPrinterBadge: string;
   localPrinterBadge: string;
   defaultPrinterBadge: string;
+  offlinePrinterBadge: string;
   directSilentPrintLabel: string;
   v11PrinterFallbackHint: string;
+  v13UpdateHint: string;
+  systemPrintDialogBtn: string;
+  noPrintersFoundHint: string;
   autoClearAfterPrintLabel: string;
   privacyOneTimeNote: string;
   // Guide Modal
@@ -219,8 +223,6 @@ export interface Translations {
   onboardErrorRequired: string;
   // Manual Subscription & Key Modal
   subModalTitle: string;
-  subTabRequest: string;
-  subTabKey: string;
   subOwnerNameLabel: string;
   subShopNameLabel: string;
   subPhoneLabel: string;
@@ -234,15 +236,25 @@ export interface Translations {
   subSubmitRequestBtn: string;
   subRequestSentSuccess: string;
   subRecentRequestsLabel: string;
-  subKeyInputLabel: string;
-  subKeyInputPlaceholder: string;
-  subActivateKeyBtn: string;
-  subKeySuccess: string;
-  subKeyNotFound: string;
-  subKeyUsed: string;
-  subKeyInvalid: string;
   subSaveProfileBtn: string;
   subProfileSaved: string;
+  subPcCountLabel: string;
+  subTotalLabel: string;
+  subUpiScanTitle: string;
+  subUpiScanHint: string;
+  subUpiVerifyHint: string;
+  subUpiCopyBtn: string;
+  subUpiCopiedBtn: string;
+  subUtrLabel: string;
+  subUtrPlaceholder: string;
+  subUtrHelper: string;
+  subWhatsappScreenshotBtn: string;
+  subNoUpiConfigured: string;
+  subAlertBoxTitle: string;
+  subAlertBoxDesc: string;
+  subAlertWhatsappBtn: string;
+  subAlertDismissBtn: string;
+  adminInvalidUpiError: string;
   // Batch ZIP Export
   batchExportBtn: string;
   batchModalTitle: string;
@@ -263,16 +275,13 @@ export interface Translations {
   adminStatActive: string;
   adminStatTrial: string;
   adminStatPending: string;
-  adminStatKeys: string;
   adminTabRequests: string;
   adminTabShops: string;
-  adminTabKeys: string;
   adminTabSettings: string;
   adminApprove30: string;
   adminApprove90: string;
   adminApprove365: string;
   adminRejectBtn: string;
-  adminGenerateKeyBtn: string;
   adminCopyBtn: string;
   adminCopiedBtn: string;
   adminSaveConfigBtn: string;
@@ -576,8 +585,12 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     networkPrinterBadge: 'Network / Wi-Fi',
     localPrinterBadge: 'USB / Local',
     defaultPrinterBadge: 'Default',
+    offlinePrinterBadge: 'Offline',
     directSilentPrintLabel: 'நேரடியாக பிரிண்ட் செய் (Windows பாப்-அப் இல்லாமல்)',
-    v11PrinterFallbackHint: 'பழைய .exe பதிப்பில் உள்ளதால் பிரிண்ட் அழுத்தியதும் Windows விண்டோவில் தேர்ந்தெடுத்த நெட்வொர்க் பிரிண்டரைத் தேர்வு செய்யவும். புதிய .exe v1.2.0 போட்டால் நேரடியாக பிரிண்ட் ஆகும்.',
+    v11PrinterFallbackHint: 'பழைய .exe பதிப்பில் உள்ளதால் பிரிண்ட் அழுத்தியதும் Windows விண்டோவில் தேர்ந்தெடுத்த நெட்வொர்க் பிரிண்டரைத் தேர்வு செய்யவும். புதிய .exe v1.3.0 போட்டால் நேரடியாக பிரிண்ட் ஆகும்.',
+    v13UpdateHint: 'அனைத்து நெட்வொர்க் & Wi-Fi பிரிண்டர்களும் தெரிய புதிய .exe v1.3.0-க்கு அப்டேட் செய்யவும்.',
+    systemPrintDialogBtn: 'Windows பிரிண்ட் விண்டோ',
+    noPrintersFoundHint: 'பிரிண்டர் தெரியவில்லை என்றால் "புதுப்பி" அல்லது கீழே உள்ள "Windows பிரிண்ட் விண்டோ" அழுத்தவும்.',
     autoClearAfterPrintLabel: 'பிரிண்ட் முடிந்தவுடன் அப்லோட் செய்த கோப்புகளைத் தானாக நீக்கு (One-time use)',
     privacyOneTimeNote: 'பாதுகாப்பு: பதிவேற்றும் போட்டோக்கள் & கோப்புகள் சர்வரில் சேமிக்கப்படாது — ஒன்-டைம் பயன்பாடு மட்டுமே.',
     guideTitle: 'பயன்படுத்தும் எளிய வழிமுறைகள் (Customer & Shop Guide)',
@@ -630,9 +643,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     onboardAddressPlaceholder: 'தெரு பெயர், ஊர், மாவட்டம் & பின்கோடு',
     onboardSaveContinueBtn: 'விவரங்களைச் சேமித்து தொடங்கு',
     onboardErrorRequired: 'பெயர், கடை பெயர், சரியான மொபைல் எண் மற்றும் முகவரி அனைத்தையும் உள்ளிடவும்.',
-    subModalTitle: 'Manual Subscription & Activation Code',
-    subTabRequest: 'சந்தா கோரிக்கை (Manual)',
-    subTabKey: 'Activation Code உள்ளிடு',
+    subModalTitle: 'சந்தா புதுப்பிப்பு (UPI QR & WhatsApp)',
     subOwnerNameLabel: 'உரிமையாளர் பெயர்',
     subShopNameLabel: 'கடை பெயர் (Shop Name)',
     subPhoneLabel: 'WhatsApp / போன் எண்',
@@ -641,20 +652,30 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     subPlanMonthly: 'மாதாந்திரம் · 30 நாட்கள்',
     subPlanQuarterly: '3 மாதங்கள் · 90 நாட்கள்',
     subPlanYearly: 'வருடாந்திரம் · 365 நாட்கள்',
-    subPaymentNoteLabel: 'GPay / UPI / பணம் குறிப்பு (விருப்பம்)',
-    subPaymentNotePlaceholder: 'எ.கா: GPay Ref 4128... அல்லது Admin-க்கு அனுப்பிய விபரம்',
+    subPaymentNoteLabel: 'கூடுதல் குறிப்பு (விருப்பம்)',
+    subPaymentNotePlaceholder: 'எ.கா: Extra PC / மாற்றம் தேவை',
     subSubmitRequestBtn: 'சந்தா கோரிக்கையை அனுப்பு',
     subRequestSentSuccess: 'உங்கள் கோரிக்கை Admin-க்கு அனுப்பப்பட்டது. சரிபார்த்தவுடன் உங்கள் கணக்கு Active ஆகும்.',
     subRecentRequestsLabel: 'உங்கள் சமீபத்திய கோரிக்கைகள்',
-    subKeyInputLabel: 'Admin வழங்கிய Activation Code',
-    subKeyInputPlaceholder: 'PPS-XXXX-XXXX',
-    subActivateKeyBtn: 'இப்போதே Activate செய்',
-    subKeySuccess: 'வாழ்த்துக்கள்! உங்கள் சந்தா வெற்றிகரமாக Activate ஆகிவிட்டது.',
-    subKeyNotFound: 'இந்த Activation Code தவறானது. சரியாகச் சரிபார்க்கவும்.',
-    subKeyUsed: 'இந்த Activation Code ஏற்கனவே பயன்படுத்தப்பட்டுவிட்டது.',
-    subKeyInvalid: 'சரியான Activation Code-ஐ உள்ளிடவும்.',
     subSaveProfileBtn: 'கடை விபரம் சேமி',
     subProfileSaved: 'கடை விபரம் சேமிக்கப்பட்டது.',
+    subPcCountLabel: 'எத்தனை சிஸ்டம் (PCs)?',
+    subTotalLabel: 'செலுத்த வேண்டிய மொத்தத் தொகை',
+    subUpiScanTitle: 'GPay / PhonePe / Paytm மூலம் ஸ்கேன் செய்து செலுத்தவும்',
+    subUpiScanHint: 'சரியான தொகையுடன் QR Code உருவாகியுள்ளது — இந்த QR உங்கள் பிரவுசரிலேயே பாதுகாப்பாக உருவாக்கப்படுகிறது.',
+    subUpiVerifyHint: 'UPI PIN போடும் முன் சரியான கடை/பெயர் காட்டுகிறதா என சரிபார்க்கவும். Admin உறுதி செய்த பிறகே கணக்கு Active ஆகும்.',
+    subUpiCopyBtn: 'UPI Copy',
+    subUpiCopiedBtn: 'Copied ✓',
+    subUtrLabel: '12-இலக்க UTR / Transaction ID',
+    subUtrPlaceholder: 'எ.கா: 412345678901',
+    subUtrHelper: 'பணம் அனுப்பிய பிறகு GPay/PhonePe-ல் தெரியும் 12-இலக்க UTR எண்ணை உள்ளிடவும்.',
+    subWhatsappScreenshotBtn: 'WhatsApp-ல் Screenshot அனுப்பு',
+    subNoUpiConfigured: 'Admin இன்னும் UPI ID-ஐ அமைக்கவில்லை. கீழே உள்ள எண்ணில் தொடர்பு கொள்ளவும்.',
+    subAlertBoxTitle: 'கோரிக்கை அனுப்பப்பட்டது! உடனே Approve பெற WhatsApp Alert அனுப்புங்கள்',
+    subAlertBoxDesc: 'கீழே உள்ள பட்டனைத் தட்டினால் உங்கள் எல்லா விவரமும் & Admin Approve Link-உம் WhatsApp-ல் தானாகத் தயாராக இருக்கும் — Send மட்டும் தட்டுங்கள்.',
+    subAlertWhatsappBtn: 'இப்போதே Admin WhatsApp-ல் Alert அனுப்பு →',
+    subAlertDismissBtn: 'மூடு',
+    adminInvalidUpiError: 'சரியான UPI ID-ஐ உள்ளிடவும் (எ.கா: yourshop@okaxis). இடைவெளி அல்லது சிறப்பு எழுத்துக்கள் கூடாது.',
     batchExportBtn: 'Batch ZIP',
     batchModalTitle: 'அனைத்து பிரிவு தாள்களையும் ஒரே ZIP கோப்பாகப் பதிவிறக்கு',
     batchModalSubtitle:
@@ -668,22 +689,19 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     batchDownloadBtn: 'ZIP கோப்பைப் பதிவிறக்கு',
     batchNoActiveModes: 'குறைந்தது ஒரு பிரிவில் கோப்பைப் பதிவேற்றவும்.',
     adminTitle: 'Admin Control Center',
-    adminSubtitle: 'வாடிக்கையாளர் கடைகள், 3 நாள் ட்ரையல், Manual சந்தா கோரிக்கைகள் மற்றும் Activation Code மேலாண்மை',
+    adminSubtitle: 'வாடிக்கையாளர் கடைகள், 3 நாள் ட்ரையல் மற்றும் UPI சந்தா கோரிக்கை மேலாண்மை',
     adminRefreshBtn: 'புதுப்பி',
     adminStatShops: 'மொத்த கடைகள்',
     adminStatActive: 'Active சந்தா',
     adminStatTrial: '3 நாள் ட்ரையல்',
     adminStatPending: 'நிலுவைக் கோரிக்கை',
-    adminStatKeys: 'பயன்படுத்தாத Code',
     adminTabRequests: 'சந்தா கோரிக்கைகள்',
     adminTabShops: 'கடைகள் பட்டியல்',
-    adminTabKeys: 'Activation Codes',
     adminTabSettings: 'விலை & தொடர்பு',
     adminApprove30: '30 நாள் Active',
     adminApprove90: '90 நாள் Active',
     adminApprove365: '1 வருடம் Active',
     adminRejectBtn: 'நிராகரி',
-    adminGenerateKeyBtn: 'புதிய Code உருவாக்கு',
     adminCopyBtn: 'நகலெடு',
     adminCopiedBtn: 'நகலானது',
     adminSaveConfigBtn: 'அமைப்புகளைச் சேமி',
@@ -983,8 +1001,12 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     networkPrinterBadge: 'Network / Wi-Fi',
     localPrinterBadge: 'USB / Local',
     defaultPrinterBadge: 'Default',
+    offlinePrinterBadge: 'Offline',
     directSilentPrintLabel: 'Direct print to selected machine (skip popup)',
-    v11PrinterFallbackHint: 'On older .exe v1.1.0, pick this printer inside the Windows print popup. Update to .exe v1.2.0 for direct 1-click printing.',
+    v11PrinterFallbackHint: 'On older .exe v1.1.0, pick this printer inside the Windows print popup. Update to .exe v1.3.0 for direct 1-click printing.',
+    v13UpdateHint: 'Update to .exe v1.3.0 for full network, shared & Wi-Fi printer detection.',
+    systemPrintDialogBtn: 'Windows Print Dialog',
+    noPrintersFoundHint: 'If your network printer is missing, click "Refresh" or open "Windows Print Dialog" below.',
     autoClearAfterPrintLabel: 'Auto-clear uploaded files immediately after printing (One-time use)',
     privacyOneTimeNote: 'One-time session only: uploaded photos & files are never saved to any server or storage.',
     guideTitle: 'Quick Customer & Print Shop Guide',
@@ -1037,9 +1059,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     onboardAddressPlaceholder: 'Door No, Street, Town / City, District & Pincode',
     onboardSaveContinueBtn: 'Save Details & Continue',
     onboardErrorRequired: 'Please fill in your name, shop name, valid mobile number, and shop address.',
-    subModalTitle: 'Manual Subscription & Activation',
-    subTabRequest: 'Request Activation',
-    subTabKey: 'Enter Activation Code',
+    subModalTitle: 'Subscription Renewal (UPI QR & WhatsApp)',
     subOwnerNameLabel: 'Owner Name',
     subShopNameLabel: 'Shop Name',
     subPhoneLabel: 'WhatsApp / Phone Number',
@@ -1048,20 +1068,30 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     subPlanMonthly: 'Monthly · 30 Days',
     subPlanQuarterly: 'Quarterly · 90 Days',
     subPlanYearly: 'Yearly · 365 Days',
-    subPaymentNoteLabel: 'Payment / Desk Reference (Optional)',
-    subPaymentNotePlaceholder: 'e.g. GPay/UPI Ref ID or WhatsApp message',
-    subSubmitRequestBtn: 'Send Manual Activation Request',
+    subPaymentNoteLabel: 'Extra Note (Optional)',
+    subPaymentNotePlaceholder: 'e.g. Extra PC or note for Admin',
+    subSubmitRequestBtn: 'Send Renewal Request',
     subRequestSentSuccess: 'Request sent to Admin. Once approved manually, your shop activates automatically.',
     subRecentRequestsLabel: 'Your Recent Requests',
-    subKeyInputLabel: 'Activation Code from Admin',
-    subKeyInputPlaceholder: 'PPS-XXXX-XXXX',
-    subActivateKeyBtn: 'Activate Subscription',
-    subKeySuccess: 'Subscription activated successfully!',
-    subKeyNotFound: 'Activation code not found. Please check and try again.',
-    subKeyUsed: 'This activation code has already been redeemed.',
-    subKeyInvalid: 'Please enter a valid activation code.',
     subSaveProfileBtn: 'Save Shop Info',
     subProfileSaved: 'Shop profile updated.',
+    subPcCountLabel: 'How many PCs / Systems?',
+    subTotalLabel: 'Exact Total Payable',
+    subUpiScanTitle: 'Scan & Pay with GPay / PhonePe / Paytm',
+    subUpiScanHint: 'Pre-filled with your exact plan amount — generated 100% locally in your browser.',
+    subUpiVerifyHint: 'Verify the recipient name before entering your UPI PIN. Access unlocks only after Admin verifies the payment.',
+    subUpiCopyBtn: 'Copy UPI',
+    subUpiCopiedBtn: 'Copied ✓',
+    subUtrLabel: '12-Digit UTR / Transaction ID',
+    subUtrPlaceholder: 'e.g. 412345678901',
+    subUtrHelper: 'Enter the 12-digit UTR number from your GPay/PhonePe receipt for quick verification.',
+    subWhatsappScreenshotBtn: 'Send Screenshot on WhatsApp',
+    subNoUpiConfigured: 'UPI ID is not configured yet. Please contact Admin using the phone number above.',
+    subAlertBoxTitle: 'Request Saved! Send WhatsApp Alert for Instant Approval',
+    subAlertBoxDesc: 'Tap below to open WhatsApp with your shop details, UTR, amount & Admin Approve link pre-filled — just hit Send.',
+    subAlertWhatsappBtn: 'Send WhatsApp Alert to Admin Now →',
+    subAlertDismissBtn: 'Dismiss',
+    adminInvalidUpiError: 'Please enter a valid UPI ID (e.g. yourshop@okaxis) with no spaces or special symbols.',
     batchExportBtn: 'Batch ZIP',
     batchModalTitle: 'Batch Export All Active Modes (ZIP)',
     batchModalSubtitle:
@@ -1075,22 +1105,19 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     batchDownloadBtn: 'Download Batch ZIP',
     batchNoActiveModes: 'Upload files in at least one mode before exporting a batch ZIP.',
     adminTitle: 'Admin Control Center',
-    adminSubtitle: 'Manage registered shops, 3-day free trials, manual subscription approvals, and license keys',
+    adminSubtitle: 'Manage registered shops, 3-day free trials, and UPI renewal approvals',
     adminRefreshBtn: 'Refresh',
     adminStatShops: 'Total Shops',
     adminStatActive: 'Active Paid',
     adminStatTrial: 'On Trial',
     adminStatPending: 'Pending Requests',
-    adminStatKeys: 'Unused Keys',
     adminTabRequests: 'Requests',
     adminTabShops: 'Shops',
-    adminTabKeys: 'Activation Keys',
     adminTabSettings: 'Plan & Contact',
     adminApprove30: 'Approve 30d',
     adminApprove90: 'Approve 90d',
     adminApprove365: 'Approve 1yr',
     adminRejectBtn: 'Reject',
-    adminGenerateKeyBtn: 'Generate Code',
     adminCopyBtn: 'Copy',
     adminCopiedBtn: 'Copied',
     adminSaveConfigBtn: 'Save Settings',

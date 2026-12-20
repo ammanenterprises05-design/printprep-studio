@@ -13,8 +13,11 @@ export interface DesktopPrinterInfo {
   description?: string;
   portName?: string;
   driverName?: string;
+  serverName?: string;
+  shareName?: string;
   isDefault?: boolean;
   isNetwork?: boolean;
+  workOffline?: boolean;
   status?: string;
 }
 

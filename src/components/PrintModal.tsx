@@ -53,14 +53,26 @@ const STORAGE_KEY = 'printprep_saved_printers_v1';
 const LAST_DEVICE_KEY = 'printprep_last_device_v1';
 const SILENT_PREF_KEY = 'printprep_silent_print_v1';
 
-const NETWORK_HINT_RE = /^(IP_|WSD|\\\\|http|tcp|socket|lpr)|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(wi-?fi|wireless|network|lan|shared)\b/i;
+const NETWORK_PORT_RE = /^(IP_|IPP|WSD|\\\\|https?:|tcp|socket|lpr|smb|bjnp|cnbjnp|brn|brw|ep[a-f0-9]|npi|net)/i;
+const NETWORK_TEXT_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(wi-?fi|wireless|network|lan|ethernet|shared|airprint|eprint|ipp|wsd|epsonnet|bjnp|cnbjnp)\b|\\\\[^\\]+\\[^\\]+/i;
 const VIRTUAL_PRINTER_RE = /(microsoft print to pdf|microsoft xps|onenote|fax|send to onenote|pdf24|foxit pdf|adobe pdf|cutepdf)/i;
 
 function isDesktopPrinterNetwork(p: DesktopPrinterInfo): boolean {
-  if (typeof p.isNetwork === 'boolean') return p.isNetwork;
-  const hay = `${p.name || ''} ${p.displayName || ''} ${p.portName || ''} ${p.description || ''}`;
-  if (p.name?.startsWith('\\\\')) return true;
-  return NETWORK_HINT_RE.test(hay);
+  if (typeof p.isNetwork === 'boolean' && p.isNetwork) return true;
+  if (p.serverName && p.serverName.trim()) return true;
+  if (p.name?.trim().startsWith('\\\\')) return true;
+  const port = (p.portName || '').trim();
+  if (port && (NETWORK_PORT_RE.test(port) || NETWORK_TEXT_RE.test(port))) return true;
+  const hay = `${p.name || ''} ${p.displayName || ''} ${p.description || ''}`;
+  if (NETWORK_TEXT_RE.test(hay)) return true;
+  return Boolean(p.isNetwork);
+}
+
+function isOlderThanV13(version?: string): boolean {
+  if (!version) return true;
+  const parts = version.split('.').map((n) => parseInt(n, 10) || 0);
+  const [maj = 0, min = 0] = parts;
+  return maj < 1 || (maj === 1 && min < 3);
 }
 
 function parsePrintRange(input: string, maxPages: number): number[] {
@@ -135,6 +147,8 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     typeof window !== 'undefined' ? window.printprepDesktop : undefined;
   const isDesktopApp = Boolean(desktopBridge?.isDesktop);
   const supportsDirectDevicePrint = Boolean(desktopBridge?.printToDevice);
+  const isOutdatedDesktopExe =
+    isDesktopApp && isOlderThanV13(desktopBridge?.appVersion);
 
   const [addingProfile, setAddingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
@@ -328,6 +342,39 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     }
   };
 
+  const handleSystemDialogClick = async () => {
+    if (sheets.length === 0) return;
+    setBusyAction('print');
+    try {
+      const processed = await prepareSheetsForPrint(sheets, {
+        colorMode,
+        marginMm,
+        pageIndices: selectedIndices,
+        copies,
+      });
+      onExecutePrint(
+        processed,
+        autoClearAfterPrint,
+        calculateBill && !billSavedOk
+          ? {
+              save: recordToEarnings,
+              amountInr: displayedBillAmount,
+              colorMode,
+              copies,
+            }
+          : undefined,
+        supportsDirectDevicePrint
+          ? {
+              silent: false,
+              color: colorMode === 'color',
+            }
+          : undefined
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleDownloadClick = async () => {
     if (sheets.length === 0) return;
     setBusyAction('pdf');
@@ -463,16 +510,25 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                     ? t.loadingPrintersLabel
                     : `${t.windowsPrintersFoundLabel} (${detectedPrinters.length})`}
                 </div>
+                {!loadingPrinters && detectedPrinters.length === 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-medium text-amber-900">
+                    {t.noPrintersFoundHint}
+                  </div>
+                )}
                 {detectedPrinters.map((wp) => {
                   const id = `win:${wp.name}`;
                   const selected = selectedPrinterId === id;
                   const isNet = isDesktopPrinterNetwork(wp);
                   const isVirt = VIRTUAL_PRINTER_RE.test(wp.name || '');
+                  const serverHint =
+                    wp.serverName && !String(wp.portName || '').includes(wp.serverName)
+                      ? wp.serverName
+                      : '';
                   const devObj: PrinterDevice = {
                     id,
                     name: wp.displayName || wp.name,
                     kind: 'system',
-                    subtitle: [wp.portName, wp.driverName || wp.description, wp.status]
+                    subtitle: [serverHint, wp.portName, wp.driverName || wp.description, wp.status]
                       .filter(Boolean)
                       .join(' · '),
                     defaultPaper: paperSize,
@@ -538,6 +594,11 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                             {wp.isDefault && (
                               <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800">
                                 {t.defaultPrinterBadge}
+                              </span>
+                            )}
+                            {wp.workOffline && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-rose-800">
+                                {t.offlinePrinterBadge}
                               </span>
                             )}
                           </div>
@@ -895,6 +956,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 ? t.v11PrinterFallbackHint
                 : t.printerSystemHint}
             </p>
+            {isOutdatedDesktopExe && (
+              <p className="text-[11px] font-semibold text-amber-800">{t.v13UpdateHint}</p>
+            )}
             <p className="text-[11px] text-slate-600">{t.privacyOneTimeNote}</p>
           </div>
         </div>
@@ -910,6 +974,17 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             <Download className="h-3.5 w-3.5" />
             <span>{t.downloadPrintPdfBtn}</span>
           </button>
+          {isDesktopApp && supportsDirectDevicePrint && (
+            <button
+              type="button"
+              onClick={handleSystemDialogClick}
+              disabled={sheets.length === 0 || busyAction !== null}
+              className="flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Wifi className="h-3.5 w-3.5" />
+              <span>{t.systemPrintDialogBtn}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handlePrintClick}

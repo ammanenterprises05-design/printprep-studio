@@ -49,6 +49,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [deskImgFailed, setDeskImgFailed] = useState(false);
   const [copiedField, setCopiedField] = useState<'phone' | 'email' | null>(null);
+  const [selectedPcCount, setSelectedPcCount] = useState<number>(2);
 
   const isTa = lang === 'ta';
   const contactPhoneDisplay = config.adminContactPhone?.trim()
@@ -65,6 +66,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const monthlyPrice = config.monthlyPriceInr || 199;
   const quarterlyPrice = config.quarterlyPriceInr || 499;
   const yearlyPrice = config.yearlyPriceInr || 1499;
+  const addonMonthlyPrice = config.addonMonthlyPriceInr ?? 99;
+  const addonYearlyPrice = config.addonYearlyPriceInr ?? 799;
+
+  const extraPcCount = Math.max(0, selectedPcCount - 1);
+  const totalAddonMonthly = monthlyPrice + extraPcCount * addonMonthlyPrice;
+  const totalAddonYearly = yearlyPrice + extraPcCount * addonYearlyPrice;
 
   const quarterlySavings = Math.max(0, monthlyPrice * 3 - quarterlyPrice);
   const yearlySavings = Math.max(0, monthlyPrice * 12 - yearlyPrice);
@@ -94,12 +101,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* Sticky Top Header — Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 border-b border-indigo-100 bg-white/95 backdrop-blur-md shadow-xs">
         <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-8 px-6 py-4">
-          {/* Zone 1: Single-line brand wordmark */}
+          {/* Zone 1: Bold, stylish brand emblem + wordmark */}
           <a
             href="#home"
-            className="font-display whitespace-nowrap shrink-0 text-lg font-extrabold tracking-tight text-slate-900"
+            className="group flex shrink-0 items-center gap-3 whitespace-nowrap"
           >
-            PrintPrep Studio
+            <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border-b-[3px] border-indigo-950 bg-gradient-to-br from-blue-600 via-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-500/25 transition-transform group-hover:-translate-y-0.5">
+              <Printer className="h-5.5 w-5.5" strokeWidth={2.4} />
+              <span className="absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-white bg-amber-400 shadow-xs" />
+            </span>
+            <span className="flex flex-col leading-none">
+              <span className="font-display text-xl font-black tracking-tight sm:text-[26px]">
+                <span className="bg-gradient-to-r from-blue-700 via-indigo-700 to-violet-600 bg-clip-text text-transparent">
+                  PrintPrep
+                </span>{' '}
+                <span className="text-slate-900">Studio</span>
+              </span>
+              <span className="mt-0.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-indigo-600">
+                {isTa ? 'ஜெராக்ஸ் & பிரிண்ட் ஆப்' : 'Smart Print Counter'}
+              </span>
+            </span>
           </a>
 
           {/* Zone 2: Primary navigation links (desktop) */}
@@ -257,7 +278,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     href="#demo"
                     className="font-semibold text-indigo-700 underline underline-offset-4 transition-colors hover:text-blue-700"
                   >
-                    {isTa ? '▶ லைவ் டெமோ' : '▶ Watch Live Demo'}
+                    {isTa ? '3 எளிய படிகளில் பார்' : 'See how it works (3 steps)'}
                   </a>
                   <span aria-hidden="true" className="text-slate-300">·</span>
                   <span>
@@ -772,6 +793,77 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
             </div>
 
+            {/* Multi-PC Shop Add-On Calculator */}
+            <div className="card-3d mt-8 rounded-2xl border-indigo-200 border-b-indigo-600 bg-gradient-to-br from-indigo-50 via-white to-blue-50/80 p-6 sm:p-7">
+              <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+                <div className="max-w-xl">
+                  <p className="text-xs font-extrabold uppercase tracking-wide text-indigo-700">
+                    {isTa ? '2 அல்லது 3+ சிஸ்டம் கடைகளுக்கு' : 'Multi-PC Shop Add-On'}
+                  </p>
+                  <h3 className="font-display mt-1.5 text-xl font-black text-slate-900 sm:text-2xl">
+                    {isTa
+                      ? `கூடுதல் சிஸ்டத்திற்கு வெறும் +${formatInr(addonMonthlyPrice)} / மாதம் மட்டுமே!`
+                      : `Add extra shop computers for just +${formatInr(addonMonthlyPrice)} / PC per month`}
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-600 sm:text-sm">
+                    {isTa
+                      ? `ஒரே கடை ID-யில் எத்தனை சிஸ்டம் வேண்டுமானாலும் சேர்க்கலாம் (+${formatInr(addonYearlyPrice)}/PC வருடத்திற்கு). கம்ப்யூட்டர் மாற்றினால் பழைய சிஸ்டத்தில் Logout செய்துவிட்டு புதிய சிஸ்டத்தில் உடனே Login செய்யலாம்!`
+                      : `Run the same shop ID on 2, 3, or more counters simultaneously (+${formatInr(addonYearlyPrice)}/PC yearly). Switching laptops? Just sign out on the old PC and sign in on the new one anytime.`}
+                  </p>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    {[1, 2, 3, 4].map((count) => (
+                      <button
+                        key={count}
+                        type="button"
+                        onClick={() => setSelectedPcCount(count)}
+                        className={`btn-3d rounded-xl px-4 py-2 text-xs font-extrabold ${
+                          selectedPcCount === count
+                            ? 'btn-3d-violet'
+                            : 'border-indigo-200 bg-white text-indigo-900 hover:bg-indigo-50'
+                        }`}
+                      >
+                        {count} {count === 1 ? 'PC' : 'PCs'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid shrink-0 grid-cols-2 gap-3 sm:min-w-[300px]">
+                  <div className="rounded-xl border border-blue-200 bg-white p-4 text-center shadow-2xs">
+                    <p className="text-[11px] font-bold text-blue-700">
+                      {selectedPcCount} PC · {isTa ? 'மாதம்' : 'Monthly'}
+                    </p>
+                    <p className="font-display mt-1 text-2xl font-black text-slate-900 tabular-nums">
+                      {formatInr(totalAddonMonthly)}
+                    </p>
+                    <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                      {extraPcCount > 0
+                        ? `${formatInr(monthlyPrice)} + ${extraPcCount}×${formatInr(addonMonthlyPrice)}`
+                        : isTa
+                        ? 'அடிப்படை பிளான்'
+                        : 'Base plan'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-center shadow-2xs">
+                    <p className="text-[11px] font-bold text-emerald-800">
+                      {selectedPcCount} PC · {isTa ? 'வருடம்' : 'Yearly'}
+                    </p>
+                    <p className="font-display mt-1 text-2xl font-black text-emerald-950 tabular-nums">
+                      {formatInr(totalAddonYearly)}
+                    </p>
+                    <p className="mt-0.5 text-[10px] font-semibold text-emerald-700">
+                      {extraPcCount > 0
+                        ? `${formatInr(yearlyPrice)} + ${extraPcCount}×${formatInr(addonYearlyPrice)}`
+                        : isTa
+                        ? 'சிறந்த சேமிப்பு'
+                        : 'Best value'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <p className="mt-6 text-xs text-slate-500">
               {isTa
                 ? `GPay / PhonePe / Cash மூலம் உடனடி செயல்படுத்தல். உதவிக்கு WhatsApp: ${contactPhoneDisplay}`
@@ -971,10 +1063,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <footer className="border-t border-slate-200 bg-[#0b132b] text-slate-300">
         <div className="mx-auto flex max-w-[1200px] flex-col items-start justify-between gap-6 px-6 py-10 sm:flex-row sm:items-center">
           <div>
-            <p className="font-display text-base font-extrabold tracking-tight text-white">
-              PrintPrep Studio
-            </p>
-            <p className="mt-1 text-xs text-slate-400">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-b-2 border-slate-950 bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-500 text-white shadow-md">
+                <Printer className="h-5 w-5" strokeWidth={2.4} />
+              </span>
+              <p className="font-display text-xl font-black tracking-tight text-white sm:text-2xl">
+                <span className="bg-gradient-to-r from-sky-300 via-blue-200 to-violet-300 bg-clip-text text-transparent">
+                  PrintPrep
+                </span>{' '}
+                Studio
+              </p>
+            </div>
+            <p className="mt-2 text-xs text-slate-400">
               {isTa ? 'தாம்பரம், சென்னை · ' : 'Tambaram, Chennai · '}
               {contactPhoneDisplay} · {CONTACT_EMAIL}
             </p>

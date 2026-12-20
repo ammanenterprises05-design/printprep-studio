@@ -401,52 +401,287 @@ ipcMain.handle('printprep:set-split-ratio', (_event, ratio) => {
   return splitRatio;
 });
 
-const NETWORK_PORT_RE = /^(IP_|WSD|\\\\|http|tcp|socket|lpr)|\b\d{1,3}(?:\.\d{1,3}){3}\b/i;
+const NETWORK_PORT_RE = /^(IP_|IPP|WSD|\\\\|https?:|tcp|socket|lpr|smb|bjnp|cnbjnp|brn|brw|ep[a-f0-9]|npi|net)/i;
+const NETWORK_TEXT_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(wi-?fi|wireless|network|lan|ethernet|shared|airprint|eprint|ipp|wsd|epsonnet|bjnp|cnbjnp)\b|\\\\[^\\]+\\[^\\]+/i;
 const VIRTUAL_PRINTER_RE = /(microsoft print to pdf|microsoft xps|onenote|fax|send to onenote|pdf24|foxit pdf|adobe pdf|cutepdf)/i;
 
-function isNetworkPrinterMeta({ name, portName, description, shared, type }) {
-  const hay = `${name || ''} ${portName || ''} ${description || ''}`;
+function getPowerShellPath() {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const fullPath = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    if (fs.existsSync(fullPath)) return fullPath;
+  } catch {
+    // Fall back to PATH lookup
+  }
+  return 'powershell.exe';
+}
+
+function getRegExePath() {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const fullPath = path.join(sysRoot, 'System32', 'reg.exe');
+  try {
+    if (fs.existsSync(fullPath)) return fullPath;
+  } catch {
+    // Fall back to PATH lookup
+  }
+  return 'reg.exe';
+}
+
+function decodeConnectionKeyName(rawKey) {
+  const str = String(rawKey || '').trim();
+  if (!str) return '';
+  // Windows stores HKCU\Printers\Connections subkeys as ",,ServerName,ShareName"
+  if (str.startsWith(',,')) {
+    const sep = str.indexOf(',', 2);
+    if (sep > 2 && sep < str.length - 1) {
+      const server = str.slice(2, sep).trim();
+      const share = str.slice(sep + 1).trim();
+      if (server && share) {
+        return `\\\\${server}\\${share}`;
+      }
+    }
+  }
+  return str;
+}
+
+function isNetworkPrinterMeta({
+  name,
+  portName,
+  description,
+  shared,
+  network,
+  local,
+  type,
+  serverName,
+  source,
+}) {
+  if (network === true) return true;
+  if (local === false) return true;
   if (shared === true) return true;
-  if (typeof type === 'string' && /connection/i.test(type)) return true;
-  if (typeof name === 'string' && name.startsWith('\\\\')) return true;
-  return NETWORK_PORT_RE.test(hay);
+  if (serverName && String(serverName).trim()) return true;
+  if (typeof type === 'string' && /connection|network/i.test(type)) return true;
+  if (typeof source === 'string' && source === 'reg-connections') return true;
+  if (typeof name === 'string' && name.trim().startsWith('\\\\')) return true;
+
+  const port = String(portName || '').trim();
+  if (port && (NETWORK_PORT_RE.test(port) || NETWORK_TEXT_RE.test(port))) {
+    return true;
+  }
+
+  const hay = `${name || ''} ${description || ''}`;
+  return NETWORK_TEXT_RE.test(hay);
+}
+
+function parseJsonArraySafely(rawStdout) {
+  const cleaned = String(rawStdout || '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+  const tryParse = (text) => {
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+  };
+  try {
+    return tryParse(cleaned);
+  } catch {
+    // Extract JSON array/object if PowerShell emitted warnings or banners
+    const firstBracket = cleaned.indexOf('[');
+    const lastBracket = cleaned.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      try {
+        return tryParse(cleaned.slice(firstBracket, lastBracket + 1));
+      } catch {
+        // Try object slice below
+      }
+    }
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return tryParse(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+}
+
+function runRegQuery(args) {
+  if (process.platform !== 'win32') return Promise.resolve('');
+  return new Promise((resolve) => {
+    execFile(
+      getRegExePath(),
+      ['query', ...args],
+      { timeout: 4000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+      (_err, stdout) => {
+        resolve(stdout ? String(stdout) : '');
+      }
+    );
+  });
+}
+
+async function queryWindowsRegistryPrinters() {
+  if (process.platform !== 'win32') return [];
+  const [defaultOut, devicesOut, connectionsOut, hklmOut] = await Promise.all([
+    runRegQuery(['HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows', '/v', 'Device']),
+    runRegQuery(['HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Devices']),
+    runRegQuery(['HKCU\\Printers\\Connections']),
+    runRegQuery(['HKLM\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers']),
+  ]);
+
+  let defaultName = '';
+  const defMatch = defaultOut.match(/^\s*Device\s+REG_SZ\s+(.+)$/im);
+  if (defMatch && defMatch[1]) {
+    defaultName = defMatch[1].split(',')[0].trim().toLowerCase();
+  }
+
+  const results = [];
+
+  // HKCU\...\Devices: "Printer Name    REG_SZ    winspool,Ne01:" or port/URI
+  for (const line of devicesOut.split(/\r?\n/)) {
+    const m = line.match(/^\s*(.+?)\s+REG_SZ\s+(.+)$/i);
+    if (!m) continue;
+    const name = m[1].trim();
+    if (!name || /^HKEY_/i.test(name)) continue;
+    const valParts = m[2].split(',').map((s) => s.trim());
+    const portHint = valParts[1] || '';
+    results.push({
+      name,
+      portName: /^Ne\d+:$/i.test(portHint) ? '' : portHint,
+      driverName: '',
+      isDefault: Boolean(defaultName && name.toLowerCase() === defaultName),
+      source: 'reg-devices',
+    });
+  }
+
+  // HKCU\Printers\Connections: subkeys like ",,SERVER,ShareName" (per-user shared network printers)
+  for (const line of connectionsOut.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!/^HKEY_.*\\Printers\\Connections\\/i.test(trimmed)) continue;
+    const idx = trimmed.lastIndexOf('\\');
+    if (idx === -1) continue;
+    const subKey = trimmed.slice(idx + 1);
+    const decoded = decodeConnectionKeyName(subKey);
+    if (!decoded) continue;
+    results.push({
+      name: decoded,
+      portName: decoded.startsWith('\\\\') ? decoded : '',
+      driverName: '',
+      network: true,
+      local: false,
+      shared: true,
+      isDefault: Boolean(defaultName && decoded.toLowerCase() === defaultName),
+      source: 'reg-connections',
+    });
+  }
+
+  // HKLM\...\Print\Printers: every local/TCP-IP/WSD/wireless printer queue registered on machine
+  for (const line of hklmOut.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!/^HKEY_.*\\Control\\Print\\Printers\\/i.test(trimmed)) continue;
+    const rest = trimmed.replace(/^HKEY_.*\\Control\\Print\\Printers\\/i, '');
+    if (!rest || rest.includes('\\')) continue;
+    results.push({
+      name: rest,
+      portName: '',
+      driverName: '',
+      isDefault: Boolean(defaultName && rest.toLowerCase() === defaultName),
+      source: 'reg-hklm',
+    });
+  }
+
+  return results;
 }
 
 function queryWindowsSpoolerPrinters() {
   if (process.platform !== 'win32') return Promise.resolve([]);
   const psScript = [
     '$ErrorActionPreference = "SilentlyContinue"',
-    '$def = (Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1 -ExpandProperty Name)',
-    '$list = @(Get-Printer | ForEach-Object {',
-    '  [PSCustomObject]@{',
-    '    name = [string]$_.Name',
-    '    driverName = [string]$_.DriverName',
-    '    portName = [string]$_.PortName',
-    '    shared = [bool]$_.Shared',
-    '    type = [string]$_.Type',
-    '    status = [string]$_.PrinterStatus',
-    '    isDefault = ($_.Name -eq $def)',
+    '$ProgressPreference = "SilentlyContinue"',
+    '$WarningPreference = "SilentlyContinue"',
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$items = New-Object System.Collections.Generic.List[object]',
+    '$def = ""',
+    'try { $def = [string]((Get-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows" -Name Device -ErrorAction SilentlyContinue).Device -split ",")[0] } catch {}',
+    // 1. Get-Printer (PrintManagement module: local, TCP/IP, WSD, IPP, shared)
+    'try {',
+    '  Get-Printer -ErrorAction SilentlyContinue | ForEach-Object {',
+    '    $items.Add([PSCustomObject]@{',
+    '      name = [string]$_.Name',
+    '      driverName = [string]$_.DriverName',
+    '      portName = [string]$_.PortName',
+    '      shared = [bool]$_.Shared',
+    '      type = [string]$_.Type',
+    '      status = [string]$_.PrinterStatus',
+    '      isDefault = ($def -and $_.Name -eq $def)',
+    '      serverName = [string]$_.ComputerName',
+    '      shareName = [string]$_.ShareName',
+    '      source = "get-printer"',
+    '    })',
     '  }',
-    '})',
-    '$list | ConvertTo-Json -Compress -Depth 3',
-  ].join('; ');
+    '} catch {}',
+    // 2. Win32_Printer via CIM (fallback to legacy WMI for older Windows 7/8/10)
+    '$wmi = @()',
+    'try { $wmi = @(Get-CimInstance -ClassName Win32_Printer -ErrorAction SilentlyContinue) } catch {}',
+    'if ($wmi.Count -eq 0) { try { $wmi = @(Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue) } catch {} }',
+    'foreach ($p in $wmi) {',
+    '  if (-not $p.Name) { continue }',
+    '  if ($p.Default -and -not $def) { $def = [string]$p.Name }',
+    '  $items.Add([PSCustomObject]@{',
+    '    name = [string]$p.Name',
+    '    driverName = [string]$p.DriverName',
+    '    portName = [string]$p.PortName',
+    '    shared = [bool]$p.Shared',
+    '    network = [bool]$p.Network',
+    '    local = [bool]$p.Local',
+    '    workOffline = [bool]$p.WorkOffline',
+    '    status = $(if ($p.WorkOffline) { "Offline" } else { [string]$p.PrinterStatus })',
+    '    isDefault = [bool]($p.Default -or ($def -and $p.Name -eq $def))',
+    '    serverName = [string]$p.ServerName',
+    '    shareName = [string]$p.ShareName',
+    '    source = "win32-printer"',
+    '  })',
+    '}',
+    // 3. Per-user shared network printer connections in Registry
+    'try {',
+    '  Get-ChildItem -Path "HKCU:\\Printers\\Connections" -ErrorAction SilentlyContinue | ForEach-Object {',
+    '    $k = [string]$_.PSChildName',
+    '    if ($k.StartsWith(",,")) {',
+    '      $sep = $k.IndexOf(",", 2)',
+    '      if ($sep -gt 2 -and $sep -lt ($k.Length - 1)) {',
+    '        $srv = $k.Substring(2, $sep - 2).Trim()',
+    '        $shr = $k.Substring($sep + 1).Trim()',
+    '        if ($srv -and $shr) {',
+    '          $unc = "\\\\" + $srv + "\\" + $shr',
+    '          $items.Add([PSCustomObject]@{',
+    '            name = $unc',
+    '            portName = $unc',
+    '            shared = $true',
+    '            network = $true',
+    '            local = $false',
+    '            serverName = $srv',
+    '            shareName = $shr',
+    '            isDefault = ($def -and $unc -eq $def)',
+    '            source = "reg-connections"',
+    '          })',
+    '        }',
+    '      }',
+    '    }',
+    '  }',
+    '} catch {}',
+    'ConvertTo-Json -InputObject @($items) -Compress -Depth 3',
+  ].join('\n');
 
   return new Promise((resolve) => {
     execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', psScript],
-      { timeout: 6000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+      getPowerShellPath(),
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 15000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => {
-        if (err || !stdout) {
+        if (!stdout && err) {
           resolve([]);
           return;
         }
-        try {
-          const parsed = JSON.parse(String(stdout).trim());
-          resolve(Array.isArray(parsed) ? parsed : parsed ? [parsed] : []);
-        } catch {
-          resolve([]);
-        }
+        resolve(parseJsonArraySafely(stdout));
       }
     );
   });
@@ -463,60 +698,112 @@ function sortPrinterEntries(list) {
   });
 }
 
+function mergePrinterRecord(byKey, raw, preferName = false) {
+  if (!raw || !raw.name) return;
+  const trimmedName = String(raw.name).trim();
+  if (!trimmedName) return;
+  const key = trimmedName.toLowerCase();
+  const existing = byKey.get(key);
+  const netFlag = isNetworkPrinterMeta({
+    name: trimmedName,
+    portName: raw.portName || existing?.portName,
+    description: raw.description || existing?.description || raw.driverName,
+    shared: raw.shared,
+    network: raw.network,
+    local: raw.local,
+    type: raw.type,
+    serverName: raw.serverName || existing?.serverName,
+    source: raw.source,
+  });
+
+  const nextName = preferName ? trimmedName : existing?.name || trimmedName;
+  const nextDisplayName = preferName
+    ? String(raw.displayName || trimmedName)
+    : existing?.displayName || String(raw.displayName || trimmedName);
+
+  const workOffline =
+    typeof raw.workOffline === 'boolean'
+      ? raw.workOffline
+      : existing?.workOffline;
+
+  const WIN32_STATUS_MAP = {
+    '1': 'Other',
+    '2': 'Unknown',
+    '3': 'Ready',
+    '4': 'Printing',
+    '5': 'Warmup',
+    '6': 'Stopped',
+    '7': 'Offline',
+  };
+  const rawStatusRaw = String(raw.status ?? '').trim();
+  const mappedStatus = WIN32_STATUS_MAP[rawStatusRaw] || rawStatusRaw;
+  const existingStatus = String(existing?.status ?? '').trim();
+  const mergedStatus =
+    workOffline === true
+      ? 'Offline'
+      : existingStatus && existingStatus !== '0' && existingStatus !== 'Unknown' && /^[0-9]+$/.test(rawStatusRaw)
+      ? existingStatus
+      : mappedStatus && mappedStatus !== '0' && mappedStatus !== 'Unknown'
+      ? mappedStatus
+      : existingStatus || mappedStatus;
+
+  byKey.set(key, {
+    name: nextName,
+    displayName: nextDisplayName,
+    description: String(existing?.description || raw.description || raw.driverName || ''),
+    portName: String(raw.portName || existing?.portName || ''),
+    driverName: String(raw.driverName || existing?.driverName || ''),
+    serverName: String(raw.serverName || existing?.serverName || ''),
+    shareName: String(raw.shareName || existing?.shareName || ''),
+    isDefault: Boolean(existing?.isDefault || raw.isDefault),
+    isNetwork: Boolean(existing?.isNetwork || netFlag),
+    workOffline: Boolean(workOffline),
+    status: mergedStatus,
+  });
+}
+
 async function listAllWindowsPrinters() {
   const electronPromise =
     printprepView && !printprepView.webContents.isDestroyed()
       ? printprepView.webContents.getPrintersAsync().catch(() => [])
       : Promise.resolve([]);
-  const [electronList, spoolerList] = await Promise.all([
+  const [electronList, registryList, spoolerList] = await Promise.all([
     electronPromise,
-    queryWindowsSpoolerPrinters(),
+    queryWindowsRegistryPrinters().catch(() => []),
+    queryWindowsSpoolerPrinters().catch(() => []),
   ]);
 
   const byKey = new Map();
 
+  // 1. Electron list (baseline)
   for (const ep of electronList) {
     if (!ep || !ep.name) continue;
-    const key = String(ep.name).trim().toLowerCase();
     const portHint =
       (ep.options && (ep.options['device-uri'] || ep.options['printer-uri-supported'])) || '';
-    byKey.set(key, {
-      name: String(ep.name),
-      displayName: String(ep.displayName || ep.name),
-      description: String(ep.description || ''),
-      portName: String(portHint),
-      driverName: '',
-      isDefault: Boolean(ep.isDefault),
-      isNetwork: isNetworkPrinterMeta({
-        name: ep.name,
-        portName: portHint,
-        description: ep.description,
-      }),
-      status: String(ep.status ?? ''),
-    });
+    mergePrinterRecord(
+      byKey,
+      {
+        name: String(ep.name),
+        displayName: String(ep.displayName || ep.name),
+        description: String(ep.description || ''),
+        portName: String(portHint),
+        isDefault: Boolean(ep.isDefault),
+        status: String(ep.status ?? ''),
+        source: 'electron',
+      },
+      false
+    );
   }
 
+  // 2. Fast Windows Registry list (guarantees per-user shared & installed queues even if PS fails)
+  for (const rp of registryList) {
+    mergePrinterRecord(byKey, rp, false);
+  }
+
+  // 3. Authoritative Windows Spooler list (Get-Printer + Win32_Printer CIM/WMI + Connections)
+  //    Prefer spooler's exact Name casing so Electron webContents.print({ deviceName }) matches Windows exactly.
   for (const sp of spoolerList) {
-    if (!sp || !sp.name) continue;
-    const key = String(sp.name).trim().toLowerCase();
-    const existing = byKey.get(key);
-    const networkFlag = isNetworkPrinterMeta({
-      name: sp.name,
-      portName: sp.portName,
-      description: existing?.description || sp.driverName,
-      shared: sp.shared,
-      type: sp.type,
-    });
-    byKey.set(key, {
-      name: existing?.name || String(sp.name),
-      displayName: existing?.displayName || String(sp.name),
-      description: existing?.description || String(sp.driverName || ''),
-      portName: String(sp.portName || existing?.portName || ''),
-      driverName: String(sp.driverName || existing?.driverName || ''),
-      isDefault: Boolean(existing?.isDefault || sp.isDefault),
-      isNetwork: Boolean(existing?.isNetwork || networkFlag),
-      status: String(sp.status || existing?.status || ''),
-    });
+    mergePrinterRecord(byKey, sp, sp.source === 'get-printer' || sp.source === 'win32-printer');
   }
 
   return sortPrinterEntries(Array.from(byKey.values()));

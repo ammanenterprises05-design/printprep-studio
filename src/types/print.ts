@@ -205,8 +205,17 @@ export interface ShopAccount {
   planName: PlanName;
   subscriptionExpiresAtMs: number;
   lastKeyUsed: string;
+  maxDevices: number;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface DeviceSession {
+  deviceId: string;
+  shopUid: string;
+  label: string;
+  createdAtMs: number;
+  lastSeenAtMs: number;
 }
 
 export interface SubscriptionRequest {
@@ -225,24 +234,14 @@ export interface SubscriptionRequest {
   updatedAtMs: number;
 }
 
-export interface ActivationKey {
-  code: string;
-  durationDays: number;
-  planName: 'monthly' | 'quarterly' | 'yearly' | 'custom';
-  note: string;
-  used: boolean;
-  usedByUid: string;
-  usedByEmail: string;
-  createdAtMs: number;
-  updatedAtMs: number;
-}
-
 export interface AppConfig {
   adminContactPhone: string;
   upiId: string;
   monthlyPriceInr: number;
   quarterlyPriceInr: number;
   yearlyPriceInr: number;
+  addonMonthlyPriceInr: number;
+  addonYearlyPriceInr: number;
   trialDays: number;
   supportNote: string;
 }

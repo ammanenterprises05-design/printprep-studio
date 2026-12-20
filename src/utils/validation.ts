@@ -8,6 +8,9 @@ export const BLUEPRINT_LIMITS = {
   phoneMax: 30,
   addressMax: 260,
   sessionIdMax: 64,
+  deviceLabelMax: 80,
+  maxDevicesMin: 1,
+  maxDevicesMax: 20,
   deskCodeMax: 64,
   deskSecretMax: 64,
   customerNameMax: 60,
@@ -31,36 +34,62 @@ export const BLUEPRINT_LIMITS = {
   itemSummaryMax: 160,
   dayKeyPattern: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
   monthKeyPattern: /^[0-9]{4}-[0-9]{2}$/,
+  upiPattern: /^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z]{2,32}$/,
 } as const;
 
 export function clampStr(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
 
-export function normalizeActivationCode(raw: string): string {
-  return raw
+export function isValidUpiId(raw: string): boolean {
+  const clean = String(raw ?? '').trim();
+  return (
+    clean.length >= 5 &&
+    clean.length <= BLUEPRINT_LIMITS.upiMax &&
+    BLUEPRINT_LIMITS.upiPattern.test(clean)
+  );
+}
+
+export function buildSafeUpiPaymentUri(params: {
+  upiId: string;
+  payeeName: string;
+  amountInr: number;
+  note: string;
+}): string | null {
+  const cleanUpi = String(params.upiId ?? '').trim();
+  if (!isValidUpiId(cleanUpi)) return null;
+
+  const amount = Number(params.amountInr);
+  if (!Number.isFinite(amount) || amount < 1 || amount > BLUEPRINT_LIMITS.priceMaxYearly) {
+    return null;
+  }
+
+  const cleanPayee = String(params.payeeName || 'PrintPrep Studio')
+    .replace(/[^a-zA-Z0-9 .\-]/g, '')
     .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9_\-]/g, '')
-    .slice(0, BLUEPRINT_LIMITS.codeMax);
+    .slice(0, 50) || 'PrintPrep Studio';
+
+  const cleanNote = String(params.note || 'PrintPrep Renewal')
+    .replace(/[^a-zA-Z0-9 .\-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 45) || 'PrintPrep Renewal';
+
+  const query = new URLSearchParams({
+    pa: cleanUpi,
+    pn: cleanPayee,
+    am: amount.toFixed(2),
+    cu: 'INR',
+    tn: cleanNote,
+  });
+
+  return `upi://pay?${query.toString()}`;
 }
 
 export function generateSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   const ts = Date.now().toString(36).toUpperCase();
   return `${prefix}-${ts}-${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64);
-}
-
-export function generateActivationCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const seg = (len: number) => {
-    let out = '';
-    for (let i = 0; i < len; i++) {
-      out += chars[Math.floor(Math.random() * chars.length)];
-    }
-    return out;
-  };
-  return `PPS-${seg(4)}-${seg(4)}`;
 }
 
 export function clampInt(val: unknown, min: number, max: number, fallback: number): number {

@@ -29,7 +29,7 @@ interface DeskQueue {
   clients: Set<WebSocket>;
 }
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const JOB_TTL_MS = 15 * 60 * 1000;
 const MAX_JOBS_PER_DESK = 20;
 const MAX_FILES_PER_JOB = 15;

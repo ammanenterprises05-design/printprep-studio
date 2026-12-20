@@ -81,6 +81,7 @@ service cloud.firestore {
           'planName',
           'subscriptionExpiresAtMs',
           'lastKeyUsed',
+          'maxDevices',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -115,8 +116,23 @@ service cloud.firestore {
         data.subscriptionExpiresAtMs >= 0 &&
         data.lastKeyUsed is string &&
         data.lastKeyUsed.size() <= 64 &&
+        (!('maxDevices' in data) || (data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 20)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSession(data, uid, deviceId) {
+      return data.keys().hasAll(['deviceId', 'shopUid', 'label', 'createdAt', 'lastSeenAt']) &&
+        data.keys().hasOnly(['deviceId', 'shopUid', 'label', 'createdAt', 'lastSeenAt']) &&
+        isValidId(data.deviceId) &&
+        data.deviceId == deviceId &&
+        data.deviceId.size() <= 64 &&
+        isValidId(data.shopUid) &&
+        data.shopUid == uid &&
+        data.label is string &&
+        data.label.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.lastSeenAt is timestamp;
     }
 
     function isValidSubscriptionRequest(data, requestId) {
@@ -177,50 +193,6 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidActivationKey(data, codeId) {
-      return data.keys().hasAll([
-          'code',
-          'durationDays',
-          'planName',
-          'note',
-          'used',
-          'usedByUid',
-          'usedByEmail',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'code',
-          'durationDays',
-          'planName',
-          'note',
-          'used',
-          'usedByUid',
-          'usedByEmail',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        isValidId(data.code) &&
-        data.code == codeId &&
-        data.code.size() >= 4 &&
-        data.code.size() <= 64 &&
-        data.durationDays is int &&
-        data.durationDays >= 1 &&
-        data.durationDays <= 730 &&
-        data.planName is string &&
-        data.planName.size() <= 20 &&
-        data.planName in ['monthly', 'quarterly', 'yearly', 'custom'] &&
-        data.note is string &&
-        data.note.size() <= 120 &&
-        data.used is bool &&
-        data.usedByUid is string &&
-        data.usedByUid.size() <= 128 &&
-        data.usedByEmail is string &&
-        data.usedByEmail.size() <= 160 &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
     function isValidAppConfig(data) {
       return data.keys().hasAll([
           'adminContactPhone',
@@ -238,6 +210,8 @@ service cloud.firestore {
           'monthlyPriceInr',
           'quarterlyPriceInr',
           'yearlyPriceInr',
+          'addonMonthlyPriceInr',
+          'addonYearlyPriceInr',
           'trialDays',
           'supportNote',
           'updatedAt'
@@ -246,6 +220,7 @@ service cloud.firestore {
         data.adminContactPhone.size() <= 30 &&
         data.upiId is string &&
         data.upiId.size() <= 80 &&
+        (data.upiId == '' || data.upiId.matches('^[a-zA-Z0-9.\\-_]{2,64}@[a-zA-Z]{2,32}$')) &&
         data.monthlyPriceInr is int &&
         data.monthlyPriceInr >= 0 &&
         data.monthlyPriceInr <= 50000 &&
@@ -255,6 +230,8 @@ service cloud.firestore {
         data.yearlyPriceInr is int &&
         data.yearlyPriceInr >= 0 &&
         data.yearlyPriceInr <= 250000 &&
+        (!('addonMonthlyPriceInr' in data) || (data.addonMonthlyPriceInr is int && data.addonMonthlyPriceInr >= 0 && data.addonMonthlyPriceInr <= 50000)) &&
+        (!('addonYearlyPriceInr' in data) || (data.addonYearlyPriceInr is int && data.addonYearlyPriceInr >= 0 && data.addonYearlyPriceInr <= 250000)) &&
         data.trialDays is int &&
         data.trialDays >= 1 &&
         data.trialDays <= 30 &&
@@ -405,7 +382,8 @@ service cloud.firestore {
         incoming().status == 'trial' &&
         incoming().planName == 'trial-3d' &&
         incoming().subscriptionExpiresAtMs == 0 &&
-        incoming().lastKeyUsed == '';
+        incoming().lastKeyUsed == '' &&
+        (!('maxDevices' in incoming()) || incoming().maxDevices == 1);
 
       allow update: if isSignedIn() &&
         isValidId(uid) &&
@@ -436,32 +414,32 @@ service cloud.firestore {
               'deskSecret',
               'updatedAt'
             ])
-          ) ||
-          (
-            isOwner(uid) &&
-            existing().status != 'suspended' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'planName', 'subscriptionExpiresAtMs', 'lastKeyUsed', 'updatedAt']) &&
-            isValidId(incoming().lastKeyUsed) &&
-            incoming().status == 'active' &&
-            exists(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)) &&
-            get(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)).data.used == false &&
-            getAfter(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)).data.used == true &&
-            getAfter(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)).data.usedByUid == request.auth.uid &&
-            incoming().planName == get(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)).data.planName &&
-            (
-              (
-                existing().subscriptionExpiresAtMs > request.time.toMillis() &&
-                incoming().subscriptionExpiresAtMs <= existing().subscriptionExpiresAtMs + get(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)).data.durationDays * 86400000 + 300000
-              ) ||
-              (
-                existing().subscriptionExpiresAtMs <= request.time.toMillis() &&
-                incoming().subscriptionExpiresAtMs <= request.time.toMillis() + get(/databases/$(database)/documents/activationKeys/$(incoming().lastKeyUsed)).data.durationDays * 86400000 + 300000
-              )
-            )
           )
         );
 
       allow delete: if isAdmin() && isValidId(uid);
+
+      // 2B. Active Device Sessions (enforce simultaneous PC limit per shop)
+      match /sessions/{deviceId} {
+        allow get: if isValidId(uid) && isValidId(deviceId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow create: if isValidId(uid) &&
+          isValidId(deviceId) &&
+          isOwner(uid) &&
+          isValidDeviceSession(incoming(), uid, deviceId) &&
+          incoming().createdAt == request.time &&
+          incoming().lastSeenAt == request.time &&
+          exists(/databases/$(database)/documents/shops/$(uid));
+        allow update: if isValidId(uid) &&
+          isValidId(deviceId) &&
+          isOwner(uid) &&
+          isValidDeviceSession(incoming(), uid, deviceId) &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().shopUid == existing().shopUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().lastSeenAt == request.time;
+        allow delete: if isValidId(uid) && isValidId(deviceId) && (isOwner(uid) || isAdmin());
+      }
     }
 
     // 3. Manual Subscription Requests Collection
@@ -493,43 +471,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(requestId);
     }
 
-    // 4. Activation Keys Collection
-    match /activationKeys/{codeId} {
-      allow get: if isValidId(codeId) && isSignedIn();
-      allow list: if isAdmin();
-
-      allow create: if isAdmin() &&
-        isValidId(codeId) &&
-        isValidActivationKey(incoming(), codeId) &&
-        incoming().used == false &&
-        incoming().usedByUid == '' &&
-        incoming().usedByEmail == '' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-
-      allow update: if isSignedIn() &&
-        isValidId(codeId) &&
-        isValidActivationKey(incoming(), codeId) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().code == existing().code &&
-        incoming().durationDays == existing().durationDays &&
-        incoming().planName == existing().planName &&
-        (
-          isAdmin() ||
-          (
-            existing().used == false &&
-            incoming().used == true &&
-            incoming().usedByUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'usedByEmail', 'updatedAt']) &&
-            getAfter(/databases/$(database)/documents/shops/$(request.auth.uid)).data.lastKeyUsed == codeId
-          )
-        );
-
-      allow delete: if isAdmin() && isValidId(codeId);
-    }
-
-    // 5. App Config Collection
+    // 4. App Config Collection
     match /appSettings/{configId} {
       allow get: if isValidId(configId) && configId == 'config' && isSignedIn();
       allow list: if isAdmin();

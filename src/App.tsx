@@ -35,6 +35,7 @@ import {
   type ExcelSettings,
   type ExcelSheetParsed,
   type IdCardSettings,
+  type DeviceSession,
   type IdCardSide,
   type ImageTransform,
   type Lang,
@@ -54,6 +55,7 @@ import { TRANSLATIONS } from './utils/i18n';
 import {
   auth,
   checkIsAdmin,
+  claimDeviceSession,
   computeEffectiveAccess,
   DEFAULT_APP_CONFIG,
   DEFAULT_SHOP_RATES,
@@ -64,7 +66,9 @@ import {
   getShopRates,
   listShopEarningsByMonth,
   recordPrintEarning,
+  releaseDeviceSession,
   signOutUser,
+  subscribeToOwnDeviceSession,
   subscribeToShopAccount,
   updateShopProfile,
 } from './utils/firebase';
@@ -187,6 +191,12 @@ export default function App() {
   const [earningsModalTab, setEarningsModalTab] = useState<'report' | 'rates'>('report');
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [activeDeviceId, setActiveDeviceId] = useState<string>('');
+  const [deviceLimitBlocked, setDeviceLimitBlocked] = useState<{
+    sessions: DeviceSession[];
+    maxDevices: number;
+  } | null>(null);
+  const [deviceActionBusy, setDeviceActionBusy] = useState(false);
   const [subModalOpen, setSubModalOpen] = useState(false);
   const [adminViewOpen, setAdminViewOpen] = useState(false);
   const [batchExportOpen, setBatchExportOpen] = useState(false);
@@ -195,7 +205,12 @@ export default function App() {
   const [customerRouteParams] = useState(() => getCustomerSendParamsFromUrl());
   const [studioOverride] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('studio') === '1';
+    const p = new URLSearchParams(window.location.search);
+    return p.get('studio') === '1' || p.get('admin') === '1';
+  });
+  const [adminLinkRequested, setAdminLinkRequested] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('admin') === '1';
   });
   const [sharedTargetLaunch, setSharedTargetLaunch] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -213,7 +228,7 @@ export default function App() {
     if (typeof window === 'undefined') return null;
     if (getCustomerSendParamsFromUrl()) return null;
     const params = new URLSearchParams(window.location.search);
-    if (params.get('shared') === '1' || params.get('studio') === '1') return null;
+    if (params.get('shared') === '1' || params.get('studio') === '1' || params.get('admin') === '1') return null;
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
@@ -360,6 +375,22 @@ export default function App() {
       setShopAccount(ensured.shop);
       setAppConfig(cfg);
       setShopRates(loadedRates);
+      if (!adminFlag) {
+        const claim = await claimDeviceSession(user.uid, ensured.shop.maxDevices || 1);
+        if (isMounted && !isMounted()) return;
+        setActiveDeviceId(claim.currentDeviceId);
+        setDeviceLimitBlocked(
+          claim.allowed
+            ? null
+            : {
+                sessions: claim.sessions,
+                maxDevices: ensured.shop.maxDevices || 1,
+              }
+        );
+      } else {
+        setActiveDeviceId('');
+        setDeviceLimitBlocked(null);
+      }
       void refreshTodayEarnings(user.uid);
     } catch (err) {
       if (isMounted && !isMounted()) return;
@@ -373,7 +404,7 @@ export default function App() {
     }
   };
 
-  // Listen to Firebase Auth state & provision/fetch shop trial profile (Multi-device allowed)
+  // Listen to Firebase Auth state & provision/fetch shop trial profile
   useEffect(() => {
     let mounted = true;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -383,6 +414,8 @@ export default function App() {
         setIsAdmin(false);
         setShopAccount(null);
         setProfileLoadError(null);
+        setActiveDeviceId('');
+        setDeviceLimitBlocked(null);
         setAdminViewOpen(false);
         setSubModalOpen(false);
         setEarningsModalOpen(false);
@@ -403,7 +436,7 @@ export default function App() {
     };
   }, []);
 
-  // Real-time shop profile & subscription status sync across all logged-in devices
+  // Real-time shop profile & subscription status sync across logged-in devices
   useEffect(() => {
     if (!authReady || !authUser || profileLoadError || !shopAccount) return;
     const uid = authUser.uid;
@@ -412,6 +445,50 @@ export default function App() {
     });
     return () => unsubscribe();
   }, [authReady, authUser?.uid, profileLoadError, Boolean(shopAccount)]);
+
+  // Open Admin Panel automatically when verified Admin opens a /?admin=1 WhatsApp alert link
+  useEffect(() => {
+    if (!adminLinkRequested || !authReady || !authUser || !shopAccount) return;
+    if (isAdmin) {
+      setAdminViewOpen(true);
+    }
+    setAdminLinkRequested(false);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('admin');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // Ignore history API issues
+    }
+  }, [adminLinkRequested, authReady, authUser, shopAccount, isAdmin]);
+
+  // Watch own PC session doc: if replaced by another PC or reset by Admin, sign out cleanly
+  useEffect(() => {
+    if (
+      !authReady ||
+      !authUser ||
+      isAdmin ||
+      !shopAccount ||
+      !activeDeviceId ||
+      deviceLimitBlocked
+    ) {
+      return;
+    }
+    const uid = authUser.uid;
+    const unsubscribe = subscribeToOwnDeviceSession(uid, activeDeviceId, () => {
+      clearAllCustomerFiles();
+      setDeviceLimitBlocked(null);
+      void signOutUser();
+    });
+    return () => unsubscribe();
+  }, [
+    authReady,
+    authUser?.uid,
+    isAdmin,
+    Boolean(shopAccount),
+    activeDeviceId,
+    Boolean(deviceLimitBlocked),
+  ]);
 
   // Live Customer Inbox WebSocket connection (RAM relay, 0 permanent storage)
   useEffect(() => {
@@ -1193,7 +1270,30 @@ export default function App() {
 
   const handleSignOut = async () => {
     clearAllCustomerFiles();
+    if (authUser && !isAdmin) {
+      await releaseDeviceSession(authUser.uid);
+    }
+    setActiveDeviceId('');
+    setDeviceLimitBlocked(null);
     await signOutUser();
+  };
+
+  const handleReplaceOldDeviceSession = async () => {
+    if (!authUser || !shopAccount) return;
+    setDeviceActionBusy(true);
+    try {
+      const claim = await claimDeviceSession(
+        authUser.uid,
+        shopAccount.maxDevices || 1,
+        { replaceOldest: true }
+      );
+      if (claim.allowed) {
+        setActiveDeviceId(claim.currentDeviceId);
+        setDeviceLimitBlocked(null);
+      }
+    } finally {
+      setDeviceActionBusy(false);
+    }
   };
 
   // Compute active modes in requested order: ID Card -> Passport -> PDF -> Excel -> Photos
@@ -1892,6 +1992,22 @@ export default function App() {
           setPrintModalOpen(true);
         }
       }
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'HTTP_404') {
+        setLiveJobs((prev) => prev.filter((j) => j.jobId !== jobMeta.jobId));
+        showIntakeNotice(
+          lang === 'ta'
+            ? 'இந்த ஃபைலை வேற சிஸ்டம் ஏற்கனவே திறந்துவிட்டது.'
+            : 'This file was already opened on another PC.'
+        );
+      } else {
+        setWorkspaceError(
+          lang === 'ta'
+            ? 'ஃபைலைத் திறப்பதில் சிக்கல். மீண்டும் முயற்சிக்கவும்.'
+            : 'Could not open this customer file. Please try again.'
+        );
+      }
     } finally {
       setLoadingJobId(null);
     }
@@ -2121,6 +2237,92 @@ export default function App() {
               type="button"
               onClick={() => void handleSignOut()}
               className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {t.authSignOutBtn}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate 2C: Simultaneous PC limit reached (Add-On control)
+  if (!isAdmin && shopAccount && deviceLimitBlocked) {
+    const addonPhone =
+      (appConfig.adminContactPhone || '9361074947').replace(/\D/g, '').slice(-10) ||
+      '9361074947';
+    const addonPriceMo = appConfig.addonMonthlyPriceInr || 99;
+    const addonWaUrl = `https://wa.me/91${addonPhone}?text=${encodeURIComponent(
+      lang === 'ta'
+        ? `வணக்கம், ${shopAccount.shopName || 'Shop'} (${shopAccount.email}) கணக்கில் கூடுதல் PC Add-On (+₹${addonPriceMo}/PC) சேர்க்க வேண்டும்.`
+        : `Hi, I need an extra PC Add-On (+₹${addonPriceMo}/PC/mo) for ${shopAccount.shopName || 'my shop'} (${shopAccount.email}).`
+    )}`;
+    return (
+      <div className="flex min-h-screen items-center justify-center vibrant-canvas p-4">
+        <div className="card-3d w-full max-w-md rounded-2xl border-indigo-200 border-b-indigo-600 bg-white p-6 text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 text-white shadow-md">
+            <AlertCircle className="h-6 w-6" />
+          </div>
+          <h1 className="font-display text-xl font-black text-slate-900">
+            {lang === 'ta'
+              ? `சிஸ்டம் வரம்பு (${deviceLimitBlocked.maxDevices} PC) முடிந்துவிட்டது`
+              : `System Limit Reached (${deviceLimitBlocked.maxDevices} PC)`}
+          </h1>
+          <p className="text-xs leading-relaxed text-slate-600">
+            {lang === 'ta'
+              ? `உங்கள் பிளானில் ஒரே நேரத்தில் ${deviceLimitBlocked.maxDevices} சிஸ்டம் மட்டுமே பயன்படுத்த முடியும். பழைய சிஸ்டத்தில் Logout செய்துவிட்டு இங்கே தொடரலாம், அல்லது கூடுதல் PC Add-On சேர்க்கலாம்.`
+              : `Your current plan allows ${deviceLimitBlocked.maxDevices} active system(s) at a time. Log out the old system to continue here, or add an extra PC slot.`}
+          </p>
+
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left">
+            <p className="text-[11px] font-bold text-slate-500">
+              {lang === 'ta' ? 'தற்போது Login-ல் உள்ள சிஸ்டம்:' : 'Currently active system(s):'}
+            </p>
+            {deviceLimitBlocked.sessions.map((s) => (
+              <div
+                key={s.deviceId}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800"
+              >
+                <span className="truncate">{s.label}</span>
+                <span className="shrink-0 font-mono-tabular text-[10px] text-slate-500">
+                  {new Date(s.lastSeenAtMs).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={deviceActionBusy}
+              onClick={() => void handleReplaceOldDeviceSession()}
+              className="btn-3d btn-3d-blue w-full rounded-xl px-4 py-2.5 text-xs font-bold disabled:opacity-60"
+            >
+              {deviceActionBusy
+                ? lang === 'ta'
+                  ? 'மாற்றுகிறது...'
+                  : 'Switching...'
+                : lang === 'ta'
+                ? 'பழைய சிஸ்டத்தை Logout செய்து இங்கே Login செய்'
+                : 'Log out old system & use this PC'}
+            </button>
+            <a
+              href={addonWaUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="btn-3d btn-3d-emerald w-full rounded-xl px-4 py-2.5 text-xs font-bold"
+            >
+              {lang === 'ta'
+                ? `கூடுதல் PC Add-On சேர் (+₹${addonPriceMo}/மாதம்)`
+                : `Add Extra PC Slot (+₹${addonPriceMo}/mo)`}
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="btn-3d btn-3d-white w-full rounded-xl px-4 py-2 text-xs font-bold"
             >
               {t.authSignOutBtn}
             </button>

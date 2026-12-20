@@ -1,22 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Check,
-  Copy,
   IndianRupee,
-  KeyRound,
   MapPin,
   Phone,
-  Plus,
   RefreshCw,
   Search,
   Settings,
   Store,
-  Trash2,
   User,
   X,
 } from 'lucide-react';
 import type {
-  ActivationKey,
   AppConfig,
   PlanName,
   PrintEarningEntry,
@@ -26,15 +20,14 @@ import type {
 } from '../types/print';
 import {
   adminApproveRequest,
-  adminCreateActivationKey,
-  adminDeleteActivationKey,
   adminListEarningsByMonth,
-  adminListKeys,
   adminListRequests,
   adminListShopRates,
   adminListShops,
   adminRejectRequest,
+  adminResetShopSessions,
   adminSaveAppConfig,
+  adminUpdateShopMaxDevices,
   adminUpdateShopSubscription,
   DEFAULT_SHOP_RATES,
   getLocalDayKey,
@@ -42,7 +35,11 @@ import {
   TRIAL_DURATION_DAYS,
 } from '../utils/firebase';
 import type { Translations } from '../utils/i18n';
-import { BLUEPRINT_LIMITS, clampInt } from '../utils/validation';
+import {
+  BLUEPRINT_LIMITS,
+  clampInt,
+  isValidUpiId,
+} from '../utils/validation';
 
 interface AdminPanelProps {
   initialConfig: AppConfig;
@@ -60,12 +57,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBackToStudio,
 }) => {
   const [tab, setTab] = useState<
-    'requests' | 'shops' | 'earnings' | 'keys' | 'settings'
+    'requests' | 'shops' | 'earnings' | 'settings'
   >('requests');
   const [loading, setLoading] = useState(true);
   const [shops, setShops] = useState<ShopAccount[]>([]);
   const [requests, setRequests] = useState<SubscriptionRequest[]>([]);
-  const [keys, setKeys] = useState<ActivationKey[]>([]);
   const [shopRatesList, setShopRatesList] = useState<ShopPrintRates[]>([]);
   const [earnings, setEarnings] = useState<PrintEarningEntry[]>([]);
   const [earningsMonth, setEarningsMonth] = useState<string>(() =>
@@ -76,29 +72,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   >(null);
   const [config, setConfig] = useState<AppConfig>(initialConfig);
   const [shopSearch, setShopSearch] = useState('');
-
-  // Key Generator state
-  const [keyDurationDays, setKeyDurationDays] = useState<number>(30);
-  const [keyPlanName, setKeyPlanName] = useState<
-    'monthly' | 'quarterly' | 'yearly' | 'custom'
-  >('monthly');
-  const [keyNote, setKeyNote] = useState('');
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, r, k, rates, earn] = await Promise.all([
+      const [s, r, rates, earn] = await Promise.all([
         adminListShops(),
         adminListRequests(),
-        adminListKeys(),
         adminListShopRates(),
         adminListEarningsByMonth(earningsMonth),
       ]);
       setShops(s);
       setRequests(r);
-      setKeys(k);
       setShopRatesList(rates);
       setEarnings(earn);
     } finally {
@@ -121,7 +107,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       s.createdAtMs + TRIAL_DURATION_DAYS * DAY_MS > now
   ).length;
   const pendingCount = requests.filter((r) => r.status === 'pending').length;
-  const unusedKeysCount = keys.filter((k) => !k.used).length;
   const totalTodayRevenue = earnings
     .filter((e) => e.dayKey === todayKey)
     .reduce((sum, e) => sum + e.amountInr, 0);
@@ -174,32 +159,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await loadAllData();
   };
 
-  const handleGenerateKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const created = await adminCreateActivationKey({
-      durationDays: keyDurationDays,
-      planName: keyPlanName,
-      note: keyNote,
-    });
-    setKeys((prev) => [created, ...prev]);
-    setKeyNote('');
+  const handleAdjustMaxDevices = async (shop: ShopAccount, nextCount: number) => {
+    const clamped = Math.max(1, Math.min(20, nextCount));
+    if (clamped === (shop.maxDevices || 1)) return;
+    await adminUpdateShopMaxDevices(shop.uid, clamped);
+    setShops((prev) =>
+      prev.map((s) => (s.uid === shop.uid ? { ...s, maxDevices: clamped } : s))
+    );
+    setStatusMessage(`${shop.shopName || shop.email}: PC limit set to ${clamped}`);
   };
 
-  const handleCopyCode = async (code: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(code);
-      setTimeout(() => setCopiedCode(null), 1600);
-    } catch {
-      // Clipboard blocked fallback ignored cleanly
-    }
+  const handleResetShopSessions = async (shop: ShopAccount) => {
+    const cleared = await adminResetShopSessions(shop.uid);
+    setStatusMessage(
+      `${shop.shopName || shop.email}: Cleared ${cleared} active PC session(s)`
+    );
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
-    await adminSaveAppConfig(config);
-    onConfigUpdated(config);
+    const trimmedUpi = (config.upiId || '').trim();
+    if (trimmedUpi && !isValidUpiId(trimmedUpi)) {
+      setStatusMessage(t.adminInvalidUpiError);
+      return;
+    }
+    const cleanConfig = { ...config, upiId: trimmedUpi };
+    await adminSaveAppConfig(cleanConfig);
+    setConfig(cleanConfig);
+    onConfigUpdated(cleanConfig);
     setStatusMessage(t.adminConfigSaved);
   };
 
@@ -244,13 +232,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </div>
 
       {/* KPI Metrics Row */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {[
           [t.adminStatShops, shops.length],
           [t.adminStatActive, activeCount],
           [t.adminStatTrial, trialCount],
           [t.adminStatPending, pendingCount],
-          [t.adminStatKeys, unusedKeysCount],
           [
             t.adminTotalTodayRevenue,
             `₹${totalTodayRevenue.toLocaleString('en-IN')}`,
@@ -282,7 +269,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               ['requests', `${t.adminTabRequests} (${pendingCount})`, Store],
               ['shops', `${t.adminTabShops} (${shops.length})`, Store],
               ['earnings', t.adminTabEarnings, IndianRupee],
-              ['keys', `${t.adminTabKeys} (${unusedKeysCount})`, KeyRound],
               ['settings', t.adminTabSettings, Settings],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -444,6 +430,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <div className="font-mono-tabular text-[11px] text-slate-500">
                           Status: <strong className="uppercase text-slate-700">{s.status}</strong> · Plan:{' '}
                           {s.planName} ·{' '}
+                          <strong className="text-indigo-700">
+                            {s.maxDevices || 1} PC{(s.maxDevices || 1) > 1 ? 's' : ''}
+                          </strong>{' '}
+                          ·{' '}
                           {s.status === 'active' && s.subscriptionExpiresAtMs > 0
                             ? `Expires ${new Date(
                                 s.subscriptionExpiresAtMs
@@ -453,6 +443,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {/* Simultaneous PC Limit Stepper (Add-On Control) */}
+                        <div className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 text-[11px] font-bold text-indigo-800">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleAdjustMaxDevices(s, (s.maxDevices || 1) - 1)
+                            }
+                            className="px-2 py-1 hover:bg-indigo-100"
+                            title="Decrease PC limit"
+                          >
+                            −
+                          </button>
+                          <span className="px-1.5 font-mono-tabular">
+                            {s.maxDevices || 1} PC
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleAdjustMaxDevices(s, (s.maxDevices || 1) + 1)
+                            }
+                            className="px-2 py-1 hover:bg-indigo-100"
+                            title="Add extra PC Add-On slot"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleResetShopSessions(s)}
+                          className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                          title="Force logout all active PCs for this shop"
+                        >
+                          Reset PCs
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleExtendShop(s, 30, 'monthly')}
@@ -726,132 +750,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             );
           })()}
 
-          {/* TAB 3: One-Time Manual Activation Keys */}
-          {tab === 'keys' && (
-            <div className="space-y-5">
-              <form
-                onSubmit={handleGenerateKey}
-                className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4"
-              >
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Duration
-                  </label>
-                  <select
-                    value={keyDurationDays}
-                    onChange={(e) => {
-                      const d = parseInt(e.target.value, 10);
-                      setKeyDurationDays(d);
-                      setKeyPlanName(
-                        d === 30
-                          ? 'monthly'
-                          : d === 90
-                          ? 'quarterly'
-                          : d === 365
-                          ? 'yearly'
-                          : 'custom'
-                      );
-                    }}
-                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800"
-                  >
-                    <option value={30}>30 Days (Monthly)</option>
-                    <option value={90}>90 Days (Quarterly)</option>
-                    <option value={365}>365 Days (Yearly)</option>
-                    <option value={7}>7 Days (Bonus Extension)</option>
-                  </select>
-                </div>
-
-                <div className="flex-1 min-w-[200px]">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Customer / Shop Note (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={keyNote}
-                    maxLength={BLUEPRINT_LIMITS.keyNoteMax}
-                    onChange={(e) => setKeyNote(e.target.value)}
-                    placeholder="e.g. Sri Murugan Xerox Madurai"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t.adminGenerateKeyBtn}</span>
-                </button>
-              </form>
-
-              <div className="space-y-2">
-                {keys.map((k) => (
-                  <div
-                    key={k.code}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-tabular text-sm font-bold text-slate-900">
-                          {k.code}
-                        </span>
-                        <span className="font-mono-tabular text-xs text-slate-600">
-                          · {k.durationDays} days ({k.planName})
-                        </span>
-                        {k.note && (
-                          <span className="text-xs text-slate-500">· {k.note}</span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {k.used
-                          ? `Redeemed by ${k.usedByEmail || k.usedByUid}`
-                          : 'Available (Not used yet)'}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {!k.used && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyCode(k.code)}
-                          className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          {copiedCode === k.code ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                              <span>{t.adminCopiedBtn}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>{t.adminCopyBtn}</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await adminDeleteActivationKey(k.code);
-                          setKeys((prev) => prev.filter((item) => item.code !== k.code));
-                        }}
-                        className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        aria-label="Delete key"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: Plan Pricing, UPI & Contact Settings */}
+          {/* TAB 3: Plan Pricing, UPI & Contact Settings */}
           {tab === 'settings' && (
             <form onSubmit={handleSaveConfig} className="max-w-xl space-y-4">
               {statusMessage && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                    statusMessage === t.adminInvalidUpiError
+                      ? 'border-red-200 bg-red-50 text-red-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  }`}
+                >
                   {statusMessage}
                 </div>
               )}
@@ -874,7 +783,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Manual GPay / UPI ID (Optional)
+                    Manual GPay / UPI ID (Auto QR)
                   </label>
                   <input
                     type="text"
@@ -884,8 +793,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       setConfig({ ...config, upiId: e.target.value })
                     }
                     placeholder="yourshop@okaxis"
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
                   />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Admin-only protected. Generates exact-amount UPI QR locally inside shop browser.
+                  </p>
                 </div>
               </div>
 
@@ -936,6 +848,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       })
                     }
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono-tabular text-xs text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-indigo-700">
+                    Extra PC Add-On Monthly (₹ / PC)
+                  </label>
+                  <input
+                    type="number"
+                    value={config.addonMonthlyPriceInr ?? 99}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        addonMonthlyPriceInr: clampInt(e.target.value, 0, 50000, 99),
+                      })
+                    }
+                    className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 font-mono-tabular text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-indigo-700">
+                    Extra PC Add-On Yearly (₹ / PC)
+                  </label>
+                  <input
+                    type="number"
+                    value={config.addonYearlyPriceInr ?? 799}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        addonYearlyPriceInr: clampInt(e.target.value, 0, 250000, 799),
+                      })
+                    }
+                    className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 font-mono-tabular text-xs text-slate-900"
                   />
                 </div>
               </div>
