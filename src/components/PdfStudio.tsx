@@ -429,21 +429,19 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
-                      [1, t.page1PerA4],
-                      [2, t.page2PerA4],
-                      [4, t.page4PerA4],
-                    ] as [PdfPagesPerSheet, string][]
-                  ).map(([val, lbl]) => (
+                      [1, t.page1PerA4, 'btn-3d-rose', 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100/80'],
+                      [2, t.page2PerA4, 'btn-3d-blue', 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80'],
+                      [4, t.page4PerA4, 'btn-3d-emerald', 'border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100/80'],
+                    ] as [PdfPagesPerSheet, string, string, string][]
+                  ).map(([val, lbl, active3d, idleStyle]) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() =>
                         onChangeSettings({ ...settings, pagesPerSheet: val })
                       }
-                      className={`rounded-lg border px-2 py-2 text-xs font-medium transition-colors truncate ${
-                        settings.pagesPerSheet === val
-                          ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      className={`btn-3d rounded-xl px-2 py-2 text-xs font-bold truncate ${
+                        settings.pagesPerSheet === val ? active3d : idleStyle
                       }`}
                     >
                       {lbl}
@@ -459,22 +457,20 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                   {(
                     [
-                      ['original', t.toneOriginal],
-                      ['auto-color', t.toneAutoColor],
-                      ['xerox-bw', t.toneBw],
-                      ['enhanced', t.toneEnhanced],
-                    ] as [FilterPreset, string][]
-                  ).map(([val, lbl]) => (
+                      ['original', t.toneOriginal, 'btn-3d-sky', 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100/80'],
+                      ['auto-color', t.toneAutoColor, 'btn-3d-amber', 'border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80'],
+                      ['xerox-bw', t.toneBw, 'btn-3d-dark', 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'],
+                      ['enhanced', t.toneEnhanced, 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80'],
+                    ] as [FilterPreset, string, string, string][]
+                  ).map(([val, lbl, active3d, idleStyle]) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() =>
                         onChangeSettings({ ...settings, filter: val })
                       }
-                      className={`rounded-lg border px-2 py-2 text-xs font-medium transition-colors truncate ${
-                        settings.filter === val
-                          ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      className={`btn-3d rounded-xl px-2 py-2 text-xs font-bold truncate ${
+                        settings.filter === val ? active3d : idleStyle
                       }`}
                     >
                       {lbl}

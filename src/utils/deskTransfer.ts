@@ -16,7 +16,6 @@ import {
   loadImageElement,
   renderTransformedImage,
 } from './imageProcessing';
-import { PDFDocument } from 'pdf-lib';
 import {
   loadPdfThumbnails,
   parseExcelFile,
@@ -103,11 +102,21 @@ export function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+function getLiveFileBytes(file: LiveCustomerJobFile): Uint8Array {
+  if (file.dataBytes) return file.dataBytes;
+  return base64ToUint8Array(file.dataBase64);
+}
+
 export function liveFileToDataUrl(file: LiveCustomerJobFile): string {
-  const mime = file.mimeType && file.mimeType !== 'application/octet-stream'
-    ? file.mimeType
-    : inferMimeFromFileName(file.name);
-  return `data:${mime};base64,${file.dataBase64}`;
+  const mime =
+    file.mimeType && file.mimeType !== 'application/octet-stream'
+      ? file.mimeType
+      : inferMimeFromFileName(file.name);
+  if (file.dataBase64) {
+    return `data:${mime};base64,${file.dataBase64}`;
+  }
+  const bytes = getLiveFileBytes(file);
+  return `data:${mime};base64,${uint8ToBase64(bytes)}`;
 }
 
 export function inferMimeFromFileName(name: string): string {
@@ -143,78 +152,154 @@ export function isExcelLiveFile(f: { name: string; mimeType: string }): boolean 
   );
 }
 
-export async function prepareFileForCustomerUpload(file: File): Promise<{
-  name: string;
-  mimeType: string;
-  dataBase64: string;
-  size: number;
-  pageCount?: number;
-}> {
-  const lower = file.name.toLowerCase();
-  const isImage =
-    file.type.startsWith('image/') || /\.(jpe?g|png|webp|heic)$/i.test(lower);
+function estimatePdfPageCountFast(bytes: Uint8Array): number | undefined {
+  // Scan only up to first 512 KB for /Type /Page tokens (takes ~1ms vs full PDF parse)
+  const sampleLen = Math.min(bytes.byteLength, 512 * 1024);
+  if (bytes.byteLength >= 512 * 1024) return undefined;
+  let text = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < sampleLen; i += chunk) {
+    text += String.fromCharCode(...bytes.subarray(i, Math.min(sampleLen, i + chunk)));
+  }
+  const matches = text.match(/\/Type\s*\/Page(?![sA-Za-z])/g);
+  if (matches && matches.length >= 1 && matches.length <= 500) {
+    return matches.length;
+  }
+  return undefined;
+}
 
-  // Downscale huge multi-MB phone camera JPEGs neatly so mobile 4G upload finishes in ~1 second
-  if (isImage) {
-    try {
+async function compressImageToJpegBytes(
+  file: File,
+  maxDim = 1800,
+  quality = 0.82
+): Promise<Uint8Array | null> {
+  try {
+    let source: ImageBitmap | HTMLImageElement;
+    let width = 0;
+    let height = 0;
+    let revokeUrl: string | null = null;
+    let bitmap: ImageBitmap | null = null;
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file);
+        source = bitmap;
+        width = bitmap.width;
+        height = bitmap.height;
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    if (!bitmap) {
       const url = URL.createObjectURL(file);
+      revokeUrl = url;
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
         el.onerror = () => reject(new Error('IMG_DECODE_FAIL'));
         el.src = url;
       });
-      URL.revokeObjectURL(url);
+      source = img;
+      width = img.width;
+      height = img.height;
+    }
 
-      const maxDim = 2400;
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      if (scale < 1 || file.size > 2.2 * 1024 * 1024) {
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-          const base64 = dataUrl.split(',')[1] || '';
-          const approxBytes = Math.floor((base64.length * 3) / 4);
-          return {
-            name: file.name.replace(/\.heic$/i, '.jpg'),
-            mimeType: 'image/jpeg',
-            dataBase64: base64,
-            size: approxBytes,
-          };
-        }
-      }
-    } catch {
-      // Fall through to raw bytes if canvas optimization fails
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const shouldCompress = scale < 1 || file.size > 350 * 1024;
+    if (!shouldCompress) {
+      bitmap?.close();
+      if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+      return null;
+    }
+
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap?.close();
+      if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+      return null;
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(source!, 0, 0, w, h);
+    bitmap?.close();
+    if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', quality)
+    );
+    if (!blob) return null;
+    // Keep original if somehow already smaller than re-encoded JPEG
+    if (blob.size >= file.size && !/\.heic$/i.test(file.name)) return null;
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+export interface PreparedBinaryUploadFile {
+  name: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  size: number;
+  pageCount?: number;
+}
+
+export async function prepareFileForCustomerUpload(
+  file: File
+): Promise<PreparedBinaryUploadFile> {
+  const lower = file.name.toLowerCase();
+  const isImage =
+    file.type.startsWith('image/') || /\.(jpe?g|png|webp|heic)$/i.test(lower);
+
+  if (isImage) {
+    const compressed = await compressImageToJpegBytes(file, 1800, 0.82);
+    if (compressed) {
+      return {
+        name: file.name.replace(/\.(heic|png|webp)$/i, '.jpg'),
+        mimeType: 'image/jpeg',
+        bytes: compressed,
+        size: compressed.byteLength,
+      };
     }
   }
 
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
-  let pageCount: number | undefined;
-  if (file.type === 'application/pdf' || lower.endsWith('.pdf')) {
-    try {
-      const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-      const count = pdfDoc.getPageCount();
-      if (count >= 1) pageCount = count;
-    } catch {
-      // Encrypted or unreadable PDF page count stays undefined
-    }
-  }
+  const pageCount =
+    file.type === 'application/pdf' || lower.endsWith('.pdf')
+      ? estimatePdfPageCountFast(bytes)
+      : undefined;
 
   return {
     name: file.name,
     mimeType: file.type || inferMimeFromFileName(file.name),
-    dataBase64: uint8ToBase64(bytes),
+    bytes,
     size: bytes.byteLength,
     ...(pageCount ? { pageCount } : {}),
   };
+}
+
+function packBinaryTransferFrame(
+  headerObj: Record<string, unknown>,
+  files: Uint8Array[]
+): Blob {
+  const encoder = new TextEncoder();
+  const headerBytes = encoder.encode(JSON.stringify(headerObj));
+  const lenBytes = new Uint8Array(4);
+  new DataView(lenBytes.buffer).setUint32(0, headerBytes.byteLength, false);
+  const parts: BlobPart[] = [lenBytes, headerBytes];
+  for (const f of files) {
+    const copy = new Uint8Array(f.byteLength);
+    copy.set(f);
+    parts.push(copy);
+  }
+  return new Blob(parts, { type: 'application/octet-stream' });
 }
 
 export async function sendFilesToShopDesk(params: {
@@ -223,7 +308,12 @@ export async function sendFilesToShopDesk(params: {
   printColor: 'color' | 'bw';
   copies: number;
   files: File[];
+  onStageChange?: (stage: 'preparing' | 'uploading') => void;
+  onProgress?: (percent: number) => void;
 }): Promise<{ jobId: string; deskOnline: boolean }> {
+  params.onStageChange?.('preparing');
+  params.onProgress?.(5);
+
   const prepared = await Promise.all(
     params.files.slice(0, MAX_UPLOAD_FILES).map((f) => prepareFileForCustomerUpload(f))
   );
@@ -233,31 +323,58 @@ export async function sendFilesToShopDesk(params: {
     throw new Error('FILES_TOO_LARGE');
   }
 
-  const res = await fetch(
-    `/api/transfer/${encodeURIComponent(params.deskCode.toUpperCase())}`,
+  params.onStageChange?.('uploading');
+  params.onProgress?.(12);
+
+  const bodyBlob = packBinaryTransferFrame(
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerName: params.customerName.trim().slice(0, 60),
-        printColor: params.printColor,
-        copies: Math.max(1, Math.min(99, Math.round(params.copies || 1))),
-        files: prepared.map((f) => ({
-          name: f.name,
-          mimeType: f.mimeType,
-          dataBase64: f.dataBase64,
-          ...(f.pageCount ? { pageCount: f.pageCount } : {}),
-        })),
-      }),
-    }
+      customerName: params.customerName.trim().slice(0, 60),
+      printColor: params.printColor,
+      copies: Math.max(1, Math.min(99, Math.round(params.copies || 1))),
+      files: prepared.map((f) => ({
+        name: f.name,
+        mimeType: f.mimeType,
+        size: f.size,
+        ...(f.pageCount ? { pageCount: f.pageCount } : {}),
+      })),
+    },
+    prepared.map((f) => f.bytes)
   );
 
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || `HTTP_${res.status}`);
-  }
+  const url = `/api/transfer/${encodeURIComponent(params.deskCode.toUpperCase())}/bin`;
 
-  return (await res.json()) as { jobId: string; deskOnline: boolean };
+  return await new Promise<{ jobId: string; deskOnline: boolean }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.timeout = 90_000;
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        const pct = Math.min(98, Math.max(12, Math.round(12 + (evt.loaded / evt.total) * 86)));
+        params.onProgress?.(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      let data: { ok?: boolean; jobId?: string; deskOnline?: boolean; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.jobId) {
+        params.onProgress?.(100);
+        resolve({ jobId: data.jobId, deskOnline: Boolean(data.deskOnline) });
+      } else {
+        reject(new Error(data.error || `HTTP_${xhr.status}`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('NETWORK_ERROR'));
+    xhr.ontimeout = () => reject(new Error('TIMEOUT'));
+    xhr.send(bodyBlob);
+  });
 }
 
 export async function fetchDeskJobs(
@@ -266,6 +383,7 @@ export async function fetchDeskJobs(
 ): Promise<LiveCustomerJobMeta[]> {
   const res = await fetch(`/api/desk/${encodeURIComponent(deskCode)}/jobs`, {
     headers: { Authorization: `Bearer ${deskSecret}` },
+    cache: 'no-store',
   });
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
   const data = (await res.json()) as { jobs: LiveCustomerJobMeta[] };
@@ -278,15 +396,36 @@ export async function consumeDeskJob(
   jobId: string
 ): Promise<LiveCustomerJobPayload> {
   const res = await fetch(
-    `/api/desk/${encodeURIComponent(deskCode)}/jobs/${encodeURIComponent(jobId)}/consume`,
+    `/api/desk/${encodeURIComponent(deskCode)}/jobs/${encodeURIComponent(jobId)}/consume-bin`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${deskSecret}` },
     }
   );
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
-  const data = (await res.json()) as { job: LiveCustomerJobPayload };
-  return data.job;
+
+  const buffer = await res.arrayBuffer();
+  const view = new DataView(buffer);
+  const headerLen = view.getUint32(0, false);
+  const headerJson = new TextDecoder().decode(new Uint8Array(buffer, 4, headerLen));
+  const meta = JSON.parse(headerJson) as LiveCustomerJobMeta;
+
+  let offset = 4 + headerLen;
+  const files: LiveCustomerJobFile[] = meta.files.map((f) => {
+    const copy = new Uint8Array(f.size);
+    copy.set(new Uint8Array(buffer, offset, f.size));
+    offset += f.size;
+    return {
+      ...f,
+      dataBase64: '',
+      dataBytes: copy,
+    };
+  });
+
+  return {
+    ...meta,
+    files,
+  };
 }
 
 export async function deleteDeskJob(
@@ -323,8 +462,54 @@ export function connectDeskInboxSocket(params: {
 }): () => void {
   let closed = false;
   let ws: WebSocket | null = null;
+  let wsAuthed = false;
+  let initialized = false;
+  let reconnectDelay = 800;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollingInFlight = false;
+  const knownIds = new Set<string>();
+
+  const applySnapshot = (jobs: LiveCustomerJobMeta[]) => {
+    if (!initialized) {
+      initialized = true;
+      knownIds.clear();
+      for (const j of jobs) knownIds.add(j.jobId);
+      params.onJobsSnapshot(jobs);
+      return;
+    }
+    const nextIds = new Set(jobs.map((j) => j.jobId));
+    for (const j of jobs) {
+      if (!knownIds.has(j.jobId)) {
+        knownIds.add(j.jobId);
+        params.onJobAdded(j);
+      }
+    }
+    for (const id of Array.from(knownIds)) {
+      if (!nextIds.has(id)) {
+        knownIds.delete(id);
+        params.onJobRemoved(id);
+      }
+    }
+    params.onJobsSnapshot(jobs);
+  };
+
+  const syncViaHttp = async () => {
+    if (closed || pollingInFlight) return;
+    pollingInFlight = true;
+    try {
+      const jobs = await fetchDeskJobs(params.deskCode, params.deskSecret);
+      if (!closed) {
+        applySnapshot(jobs);
+        if (!wsAuthed) params.onStatusChange(true);
+      }
+    } catch {
+      if (!closed && !wsAuthed) params.onStatusChange(false);
+    } finally {
+      pollingInFlight = false;
+    }
+  };
 
   const connect = () => {
     if (closed || typeof window === 'undefined') return;
@@ -334,8 +519,9 @@ export function connectDeskInboxSocket(params: {
     try {
       ws = new WebSocket(wsUrl);
     } catch {
-      params.onStatusChange(false);
-      reconnectTimer = setTimeout(connect, 3500);
+      wsAuthed = false;
+      reconnectTimer = setTimeout(connect, reconnectDelay);
+      reconnectDelay = Math.min(3000, reconnectDelay + 600);
       return;
     }
 
@@ -348,12 +534,12 @@ export function connectDeskInboxSocket(params: {
           deskSecret: params.deskSecret,
         })
       );
-      params.onStatusChange(true);
+      if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'ping' }));
         }
-      }, 25_000);
+      }, 20_000);
     };
 
     ws.onmessage = (event) => {
@@ -365,10 +551,17 @@ export function connectDeskInboxSocket(params: {
           jobId?: string;
         };
         if (msg.type === 'init_jobs' && Array.isArray(msg.jobs)) {
-          params.onJobsSnapshot(msg.jobs);
+          wsAuthed = true;
+          reconnectDelay = 800;
+          params.onStatusChange(true);
+          applySnapshot(msg.jobs);
         } else if (msg.type === 'job_added' && msg.job) {
-          params.onJobAdded(msg.job);
+          if (!knownIds.has(msg.job.jobId)) {
+            knownIds.add(msg.job.jobId);
+            params.onJobAdded(msg.job);
+          }
         } else if (msg.type === 'job_removed' && msg.jobId) {
+          knownIds.delete(msg.jobId);
           params.onJobRemoved(msg.jobId);
         }
       } catch {
@@ -377,13 +570,14 @@ export function connectDeskInboxSocket(params: {
     };
 
     ws.onclose = () => {
+      wsAuthed = false;
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;
       }
-      params.onStatusChange(false);
       if (!closed) {
-        reconnectTimer = setTimeout(connect, 3000);
+        reconnectTimer = setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(3000, reconnectDelay + 600);
       }
     };
 
@@ -392,12 +586,32 @@ export function connectDeskInboxSocket(params: {
     };
   };
 
+  // Start WS + immediate HTTP fetch so first load is instant
+  void syncViaHttp();
   connect();
+
+  // Safety net: if WebSocket is dropped/buffered by a proxy, poll every 1.5s
+  pollTimer = setInterval(() => {
+    if (!wsAuthed) {
+      void syncViaHttp();
+    }
+  }, 1500);
+
+  const handleWake = () => {
+    if (!closed && document.visibilityState === 'visible') {
+      void syncViaHttp();
+    }
+  };
+  window.addEventListener('focus', handleWake);
+  document.addEventListener('visibilitychange', handleWake);
 
   return () => {
     closed = true;
+    window.removeEventListener('focus', handleWake);
+    document.removeEventListener('visibilitychange', handleWake);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (pingTimer) clearInterval(pingTimer);
+    if (pollTimer) clearInterval(pollTimer);
     ws?.close();
   };
 }
@@ -468,7 +682,7 @@ export async function liveFileToIdCardSide(
   let height = 0;
 
   if (isPdfLiveFile(file)) {
-    const bytes = base64ToUint8Array(file.dataBase64);
+    const bytes = getLiveFileBytes(file);
     const rendered = await renderPdfPageAsImage(bytes, 1, 1500);
     sourceDataUrl = rendered.dataUrl;
     width = rendered.width;
@@ -504,7 +718,7 @@ export async function liveFileToPdfData(file: LiveCustomerJobFile): Promise<{
   bytes: Uint8Array;
   thumbs: PdfPageThumb[];
 }> {
-  const bytes = base64ToUint8Array(file.dataBase64);
+  const bytes = getLiveFileBytes(file);
   const thumbs = await loadPdfThumbnails(bytes);
   return { fileName: file.name, bytes, thumbs };
 }
@@ -513,7 +727,7 @@ export async function liveFileToExcelSheets(file: LiveCustomerJobFile): Promise<
   fileName: string;
   sheets: ExcelSheetParsed[];
 }> {
-  const bytes = base64ToUint8Array(file.dataBase64);
+  const bytes = getLiveFileBytes(file);
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const sheets = await parseExcelFile(copy.buffer);
@@ -528,7 +742,7 @@ export async function liveFilesToPhotoItems(
   const out: PhotoItem[] = [];
   for (const file of files) {
     if (isPdfLiveFile(file)) {
-      const bytes = base64ToUint8Array(file.dataBase64);
+      const bytes = getLiveFileBytes(file);
       const rendered = await renderPdfPageAsImage(bytes, 1, 1400);
       const transform: ImageTransform = {
         ...DEFAULT_TRANSFORM,

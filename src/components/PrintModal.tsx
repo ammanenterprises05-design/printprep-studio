@@ -6,10 +6,12 @@ import {
   Minus,
   Plus,
   Printer,
+  RefreshCw,
   Trash2,
   Wifi,
   X,
 } from 'lucide-react';
+import type { DesktopPrinterInfo } from '../types/desktop';
 import type { PaperSize, PreparedA4Sheet, PrinterDevice } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { prepareSheetsForPrint } from '../utils/pdfTools';
@@ -40,13 +42,26 @@ interface PrintModalProps {
   onExecutePrint: (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission
+    earning?: PrintEarningSubmission,
+    targetPrinter?: { deviceName?: string; silent: boolean; color: boolean }
   ) => void;
   onDownloadConfiguredPdf: (processedSheets: PreparedA4Sheet[]) => Promise<void>;
   onClose: () => void;
 }
 
 const STORAGE_KEY = 'printprep_saved_printers_v1';
+const LAST_DEVICE_KEY = 'printprep_last_device_v1';
+const SILENT_PREF_KEY = 'printprep_silent_print_v1';
+
+const NETWORK_HINT_RE = /^(IP_|WSD|\\\\|http|tcp|socket|lpr)|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(wi-?fi|wireless|network|lan|shared)\b/i;
+const VIRTUAL_PRINTER_RE = /(microsoft print to pdf|microsoft xps|onenote|fax|send to onenote|pdf24|foxit pdf|adobe pdf|cutepdf)/i;
+
+function isDesktopPrinterNetwork(p: DesktopPrinterInfo): boolean {
+  if (typeof p.isNetwork === 'boolean') return p.isNetwork;
+  const hay = `${p.name || ''} ${p.displayName || ''} ${p.portName || ''} ${p.description || ''}`;
+  if (p.name?.startsWith('\\\\')) return true;
+  return NETWORK_HINT_RE.test(hay);
+}
 
 function parsePrintRange(input: string, maxPages: number): number[] {
   const chosen = new Set<number>();
@@ -98,7 +113,28 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   const [savedPrinters, setSavedPrinters] = useState<PrinterDevice[]>(() =>
     loadSavedPrinters()
   );
-  const [selectedPrinterId, setSelectedPrinterId] = useState<string>('system-all');
+  const [detectedPrinters, setDetectedPrinters] = useState<DesktopPrinterInfo[]>([]);
+  const [loadingPrinters, setLoadingPrinters] = useState<boolean>(false);
+  const [silentDirectPrint, setSilentDirectPrint] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SILENT_PREF_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [selectedPrinterId, setSelectedPrinterId] = useState<string>(() => {
+    try {
+      const last = localStorage.getItem(LAST_DEVICE_KEY);
+      return last ? `win:${last}` : 'system-all';
+    } catch {
+      return 'system-all';
+    }
+  });
+
+  const desktopBridge =
+    typeof window !== 'undefined' ? window.printprepDesktop : undefined;
+  const isDesktopApp = Boolean(desktopBridge?.isDesktop);
+  const supportsDirectDevicePrint = Boolean(desktopBridge?.printToDevice);
 
   const [addingProfile, setAddingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
@@ -124,6 +160,55 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     }
   }, [savedPrinters]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SILENT_PREF_KEY, silentDirectPrint ? '1' : '0');
+    } catch {
+      // Ignore storage issues
+    }
+  }, [silentDirectPrint]);
+
+  const refreshWindowsPrinters = async () => {
+    if (!desktopBridge?.listPrinters) return;
+    setLoadingPrinters(true);
+    try {
+      const list = await desktopBridge.listPrinters();
+      if (Array.isArray(list)) {
+        const sorted = [...list].sort((a, b) => {
+          if (Boolean(a.isDefault) !== Boolean(b.isDefault)) return a.isDefault ? -1 : 1;
+          const aVirt = VIRTUAL_PRINTER_RE.test(a.name || '');
+          const bVirt = VIRTUAL_PRINTER_RE.test(b.name || '');
+          if (aVirt !== bVirt) return aVirt ? 1 : -1;
+          const aNet = isDesktopPrinterNetwork(a);
+          const bNet = isDesktopPrinterNetwork(b);
+          if (aNet !== bNet) return aNet ? -1 : 1;
+          return (a.displayName || a.name).localeCompare(b.displayName || b.name);
+        });
+        setDetectedPrinters(sorted);
+        setSelectedPrinterId((prev) => {
+          if (prev.startsWith('win:')) {
+            const prevName = prev.slice(4);
+            if (sorted.some((p) => p.name === prevName)) return prev;
+          }
+          if (prev.startsWith('saved-')) return prev;
+          const def = sorted.find((p) => p.isDefault && !VIRTUAL_PRINTER_RE.test(p.name));
+          return def ? `win:${def.name}` : prev;
+        });
+      }
+    } catch {
+      // Keep previous list on transient IPC error
+    } finally {
+      setLoadingPrinters(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isDesktopApp) {
+      void refreshWindowsPrinters();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDesktopApp]);
+
   const systemDevice: PrinterDevice = useMemo(
     () => ({
       id: 'system-all',
@@ -144,6 +229,15 @@ export const PrintModal: React.FC<PrintModalProps> = ({
 
   const handleSelectPrinter = (dev: PrinterDevice) => {
     setSelectedPrinterId(dev.id);
+    try {
+      if (dev.id.startsWith('win:')) {
+        localStorage.setItem(LAST_DEVICE_KEY, dev.id.slice(4));
+      } else {
+        localStorage.removeItem(LAST_DEVICE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
     if (dev.kind === 'saved') {
       if (dev.defaultPaper !== paperSize) {
         onChangePaperSize(dev.defaultPaper);
@@ -207,6 +301,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         pageIndices: selectedIndices,
         copies,
       });
+      const selectedWinDevice = selectedPrinterId.startsWith('win:')
+        ? selectedPrinterId.slice(4)
+        : undefined;
       onExecutePrint(
         processed,
         autoClearAfterPrint,
@@ -216,6 +313,13 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               amountInr: displayedBillAmount,
               colorMode,
               copies,
+            }
+          : undefined,
+        supportsDirectDevicePrint
+          ? {
+              deviceName: selectedWinDevice,
+              silent: Boolean(silentDirectPrint && selectedWinDevice),
+              color: colorMode === 'color',
             }
           : undefined
       );
@@ -290,6 +394,19 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 {t.selectPrinterLabel}
               </label>
               <div className="flex items-center gap-2">
+                {isDesktopApp && (
+                  <button
+                    type="button"
+                    disabled={loadingPrinters}
+                    onClick={() => void refreshWindowsPrinters()}
+                    className="flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${loadingPrinters ? 'animate-spin' : ''}`}
+                    />
+                    <span>{t.refreshPrintersBtn}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setAddingProfile((v) => !v)}
@@ -337,6 +454,122 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   {t.savePrinterBtn}
                 </button>
               </form>
+            )}
+
+            {isDesktopApp && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  {loadingPrinters && detectedPrinters.length === 0
+                    ? t.loadingPrintersLabel
+                    : `${t.windowsPrintersFoundLabel} (${detectedPrinters.length})`}
+                </div>
+                {detectedPrinters.map((wp) => {
+                  const id = `win:${wp.name}`;
+                  const selected = selectedPrinterId === id;
+                  const isNet = isDesktopPrinterNetwork(wp);
+                  const isVirt = VIRTUAL_PRINTER_RE.test(wp.name || '');
+                  const devObj: PrinterDevice = {
+                    id,
+                    name: wp.displayName || wp.name,
+                    kind: 'system',
+                    subtitle: [wp.portName, wp.driverName || wp.description, wp.status]
+                      .filter(Boolean)
+                      .join(' · '),
+                    defaultPaper: paperSize,
+                    defaultColor: colorMode,
+                    defaultMarginMm: marginMm,
+                  };
+                  return (
+                    <div
+                      key={id}
+                      onClick={() => handleSelectPrinter(devObj)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleSelectPrinter(devObj);
+                        }
+                      }}
+                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+                        selected
+                          ? isNet
+                            ? 'border-emerald-600 bg-emerald-50/75'
+                            : 'border-blue-600 bg-blue-50/75'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${
+                            selected
+                              ? isNet
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-blue-700 text-white'
+                              : isNet
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : isVirt
+                              ? 'bg-slate-100 text-slate-400'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}
+                        >
+                          {isNet ? (
+                            <Wifi className="h-3.5 w-3.5" />
+                          ) : (
+                            <Printer className="h-3.5 w-3.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-slate-900">
+                              {wp.displayName || wp.name}
+                            </span>
+                            {!isVirt && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                                  isNet
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-blue-100 text-blue-800'
+                                }`}
+                              >
+                                {isNet ? t.networkPrinterBadge : t.localPrinterBadge}
+                              </span>
+                            )}
+                            {wp.isDefault && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800">
+                                {t.defaultPrinterBadge}
+                              </span>
+                            )}
+                          </div>
+                          {devObj.subtitle && (
+                            <div className="truncate text-[11px] text-slate-500">
+                              {devObj.subtitle}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {selected && (
+                        <Check
+                          className={`h-4 w-4 shrink-0 ${
+                            isNet ? 'text-emerald-700' : 'text-blue-700'
+                          }`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+                {supportsDirectDevicePrint && selectedPrinterId.startsWith('win:') && (
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-blue-200 bg-blue-50/50 px-3 py-2 text-xs font-medium text-blue-950">
+                    <input
+                      type="checkbox"
+                      checked={silentDirectPrint}
+                      onChange={(e) => setSilentDirectPrint(e.target.checked)}
+                      className="h-4 w-4 rounded accent-blue-700"
+                    />
+                    <span>{t.directSilentPrintLabel}</span>
+                  </label>
+                )}
+              </div>
             )}
 
             <div className="space-y-1.5">
@@ -657,7 +890,11 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           )}
 
           <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 space-y-1 text-xs leading-relaxed text-blue-950">
-            <p className="font-medium">{t.printerSystemHint}</p>
+            <p className="font-medium">
+              {isDesktopApp && !supportsDirectDevicePrint && selectedPrinterId.startsWith('win:')
+                ? t.v11PrinterFallbackHint
+                : t.printerSystemHint}
+            </p>
             <p className="text-[11px] text-slate-600">{t.privacyOneTimeNote}</p>
           </div>
         </div>

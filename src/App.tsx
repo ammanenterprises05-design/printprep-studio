@@ -20,7 +20,6 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
-  MonitorDown,
   Phone,
   Play,
   QrCode,
@@ -52,7 +51,6 @@ import {
   type ShopPrintRates,
 } from './types/print';
 import { TRANSLATIONS } from './utils/i18n';
-import { WINDOWS_SETUP_EXE_URL } from './constants/downloads';
 import {
   auth,
   checkIsAdmin,
@@ -73,7 +71,6 @@ import {
 import {
   detectDocumentBounds,
   detectUniformMargins,
-  isLikelyIdCardImage,
   loadImageElement,
   readFileAsDataUrl,
   renderTransformedImage,
@@ -105,6 +102,7 @@ import {
   type PrintEarningSubmission,
 } from './components/PrintModal';
 import { AuthGate } from './components/AuthGate';
+import { LandingPage } from './components/LandingPage';
 import { SubscriptionModal } from './components/SubscriptionModal';
 import { AdminPanel } from './components/AdminPanel';
 import { ShopOnboardingModal } from './components/ShopOnboardingModal';
@@ -116,7 +114,6 @@ import { CustomerSendPage } from './components/CustomerSendPage';
 import { LiveInboxPanel } from './components/LiveInboxPanel';
 import { ShopQrModal } from './components/ShopQrModal';
 import { ShopEarningsModal } from './components/ShopEarningsModal';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   clearCustomerPwaMode,
@@ -249,6 +246,12 @@ export default function App() {
   const [isDesktopApp] = useState<boolean>(() =>
     typeof window !== 'undefined' && Boolean(window.printprepDesktop?.isDesktop)
   );
+  const [showLoginView, setShowLoginView] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const isDesktop = Boolean(window.printprepDesktop?.isDesktop);
+    const params = new URLSearchParams(window.location.search);
+    return isDesktop || params.get('studio') === '1' || params.get('login') === '1';
+  });
   const [desktopWaVisible, setDesktopWaVisible] = useState<boolean>(true);
 
   // 1. ID Card State
@@ -281,6 +284,7 @@ export default function App() {
     orientation: 'auto',
     fitAllColumns: true,
     fitEntireSheet: false,
+    fillFullPage: true,
     repeatHeader: true,
     showGridlines: true,
     fontScale: 1,
@@ -637,18 +641,81 @@ export default function App() {
       setDesktopWaVisible(Boolean(vis));
     });
 
+    const toArrayBufferBytes = (source: ArrayLike<number>): Uint8Array<ArrayBuffer> => {
+      const out = new Uint8Array(source.length);
+      out.set(source);
+      return out;
+    };
+
+    const extractDesktopBytes = (payload: {
+      bytes?: unknown;
+      bytesBase64?: unknown;
+    }): Uint8Array<ArrayBuffer> => {
+      if (typeof payload.bytesBase64 === 'string' && payload.bytesBase64.length > 0) {
+        const binary = window.atob(payload.bytesBase64);
+        const out = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          out[i] = binary.charCodeAt(i);
+        }
+        return out;
+      }
+      const raw = payload.bytes;
+      if (!raw) return new Uint8Array(0);
+      if (raw instanceof Uint8Array) {
+        return toArrayBufferBytes(raw);
+      }
+      if (raw instanceof ArrayBuffer) {
+        return new Uint8Array(raw.slice(0));
+      }
+      if (ArrayBuffer.isView(raw)) {
+        return toArrayBufferBytes(
+          new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+        );
+      }
+      if (Array.isArray(raw)) {
+        return toArrayBufferBytes(raw);
+      }
+      if (
+        typeof raw === 'object' &&
+        'type' in raw &&
+        (raw as { type?: unknown }).type === 'Buffer' &&
+        'data' in raw &&
+        Array.isArray((raw as { data?: unknown }).data)
+      ) {
+        return toArrayBufferBytes((raw as { data: number[] }).data);
+      }
+      if (typeof raw === 'object' && 'byteLength' in raw) {
+        try {
+          return toArrayBufferBytes(new Uint8Array(raw as ArrayBufferLike));
+        } catch {
+          return new Uint8Array(0);
+        }
+      }
+      return new Uint8Array(0);
+    };
+
     const unsubFile = bridge.onIncomingFile((incoming) => {
       try {
-        const rawBytes =
-          incoming.bytes instanceof Uint8Array
-            ? incoming.bytes
-            : new Uint8Array(incoming.bytes);
-        const safeCopy = new Uint8Array(rawBytes.byteLength);
-        safeCopy.set(rawBytes);
+        const safeCopy = extractDesktopBytes(incoming);
         const fileName = incoming.name || `WhatsApp_${Date.now()}`;
-        const mimeType = incoming.mimeType || 'application/octet-stream';
+        const inferredMime =
+          incoming.mimeType && incoming.mimeType !== 'application/octet-stream'
+            ? incoming.mimeType
+            : /\.pdf$/i.test(fileName)
+            ? 'application/pdf'
+            : /\.png$/i.test(fileName)
+            ? 'image/png'
+            : /\.webp$/i.test(fileName)
+            ? 'image/webp'
+            : /\.jpe?g$/i.test(fileName)
+            ? 'image/jpeg'
+            : 'application/octet-stream';
+        if (safeCopy.byteLength === 0) {
+          setWorkspaceError(`${fileName}: ${t.pdfLoadError} (0 bytes)`);
+          return;
+        }
         const file = new File([safeCopy], fileName, {
-          type: mimeType,
+          type: inferredMime,
           lastModified: incoming.lastModified || Date.now(),
         });
         playNewJobChime();
@@ -805,6 +872,8 @@ export default function App() {
           const msg =
             code === 'PDF_PASSWORD_PROTECTED'
               ? t.pdfPasswordError
+              : code === 'PDF_EMPTY_FILE'
+              ? `${t.pdfLoadError} (0 bytes)`
               : t.pdfLoadError;
           setWorkspaceError(msg);
           setPreparedSheets([]);
@@ -1000,7 +1069,8 @@ export default function App() {
   const handleExecutePrint = (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission
+    earning?: PrintEarningSubmission,
+    targetPrinter?: { deviceName?: string; silent: boolean; color: boolean }
   ) => {
     if (earning?.save) {
       void saveBillEarning({
@@ -1028,7 +1098,10 @@ export default function App() {
     setPrintModalSheets(null);
     setPrintModalIsBatchAll(false);
 
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       setPrintSheets(null);
       if (autoClearAfterPrint) {
         if (wasBatchAll || remainingActiveAfterThis.length === 0) {
@@ -1044,11 +1117,41 @@ export default function App() {
         );
       }
     };
+
+    const bridge = typeof window !== 'undefined' ? window.printprepDesktop : undefined;
+    if (targetPrinter && bridge?.printToDevice) {
+      triggerBrowserPrint(async () => {
+        try {
+          const res = await bridge.printToDevice!({
+            deviceName: targetPrinter.deviceName,
+            silent: targetPrinter.silent,
+            color: targetPrinter.color,
+          });
+          if (!res?.ok) {
+            const reason = String(res?.error || '').toLowerCase();
+            if (reason && !reason.includes('cancel')) {
+              window.addEventListener('afterprint', cleanup, { once: true });
+              window.print();
+              return;
+            }
+            // Cancelled or failed silently: clear print-only DOM without wiping user files
+            setPrintSheets(null);
+            return;
+          }
+          cleanup();
+        } catch {
+          window.addEventListener('afterprint', cleanup, { once: true });
+          window.print();
+        }
+      });
+      return;
+    }
+
     window.addEventListener('afterprint', cleanup, { once: true });
     triggerBrowserPrint();
   };
 
-  const triggerBrowserPrint = () => {
+  const triggerBrowserPrint = (customPrintFn?: () => Promise<void> | void) => {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         const imgs = Array.from(
@@ -1070,7 +1173,11 @@ export default function App() {
           Promise.all(decodePromises),
           new Promise<void>((resolve) => setTimeout(resolve, 600)),
         ]).finally(() => {
-          window.print();
+          if (customPrintFn) {
+            void customPrintFn();
+          } else {
+            window.print();
+          }
         });
       });
     });
@@ -1250,6 +1357,56 @@ export default function App() {
     return '8-up';
   };
 
+  const handleMoveIdCardToPhotos = async () => {
+    const sides = [idFront, idBack].filter((s): s is IdCardSide => Boolean(s));
+    if (sides.length === 0) return;
+    setBuilding(true);
+    try {
+      const converted: PhotoItem[] = [];
+      for (let i = 0; i < sides.length; i += 1) {
+        const side = sides[i];
+        const autoCrop = await detectUniformMargins(side.sourceDataUrl);
+        const transform: ImageTransform = {
+          ...DEFAULT_TRANSFORM,
+          rotation: side.transform.rotation,
+          crop: autoCrop,
+          filter: side.transform.filter,
+          autoColor: side.transform.autoColor,
+        };
+        const preview = await renderTransformedImage(
+          side.sourceDataUrl,
+          transform,
+          1400
+        );
+        converted.push({
+          id: `ph-id-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: side.fileName,
+          sourceDataUrl: side.sourceDataUrl,
+          naturalWidth: side.naturalWidth,
+          naturalHeight: side.naturalHeight,
+          transform,
+          croppedPreviewUrl: preview,
+          copies: 1,
+        });
+      }
+      setPhotos((prev) => {
+        const next = [...converted, ...prev];
+        const totalCopies = next.reduce((sum, p) => sum + p.copies, 0);
+        setPhotoSettings((ps) => ({
+          ...ps,
+          photoSizePreset: 'auto-grid',
+          preset: pickSmartPhotoPreset(totalCopies),
+        }));
+        return next;
+      });
+      setIdFront(null);
+      setIdBack(null);
+      setMode('photos');
+    } finally {
+      setBuilding(false);
+    }
+  };
+
   const handleUploadMixedFiles = async (
     fileList: FileList | File[],
     sourceTag?: string
@@ -1270,44 +1427,16 @@ export default function App() {
       let firstMode: AppMode | null = null;
       const errors: string[] = [];
 
-      // Visually inspect uploaded photos to auto-detect ID cards (even with generic WhatsApp/phone filenames)
-      const detectedIdFromPhotos: Array<{ file: File; dataUrl: string }> = [];
+      // Generic photos (including WhatsApp downloads) always land in Multi Photo first.
+      // Shop owners can tap "Use as ID Card" when 2 photos are present, or "Move to Multi Photo" from ID Card.
       const plainPhotoCandidates: Array<{ file: File; dataUrl: string }> = [];
       for (const item of classified.photoFiles) {
         const dataUrl = await readFileAsDataUrl(item.file);
-        const likelyId = await isLikelyIdCardImage(dataUrl, item.file.name);
-        if (likelyId) {
-          detectedIdFromPhotos.push({ file: item.file, dataUrl });
-        } else {
-          plainPhotoCandidates.push({ file: item.file, dataUrl });
-        }
+        plainPhotoCandidates.push({ file: item.file, dataUrl });
       }
 
-      // Companion-side pairing: if 1 ID card + 1 plain image, or 2 standalone plain images, pair as Front + Back
-      if (classified.idCardFiles.length === 1 && plainPhotoCandidates.length === 1) {
-        detectedIdFromPhotos.push(plainPhotoCandidates.shift()!);
-      } else if (detectedIdFromPhotos.length === 1 && plainPhotoCandidates.length === 1) {
-        detectedIdFromPhotos.push(plainPhotoCandidates.shift()!);
-      } else if (
-        classified.idCardFiles.length === 0 &&
-        detectedIdFromPhotos.length === 0 &&
-        classified.pdfFiles.length === 0 &&
-        classified.excelFiles.length === 0 &&
-        plainPhotoCandidates.length === 2
-      ) {
-        detectedIdFromPhotos.push(
-          plainPhotoCandidates.shift()!,
-          plainPhotoCandidates.shift()!
-        );
-      }
-
-      const idQueue: Array<{ file: File; preloadedDataUrl?: string }> = [
-        ...classified.idCardFiles.map((f) => ({ file: f.file })),
-        ...detectedIdFromPhotos.map((p) => ({
-          file: p.file,
-          preloadedDataUrl: p.dataUrl,
-        })),
-      ];
+      const idQueue: Array<{ file: File; preloadedDataUrl?: string }> =
+        classified.idCardFiles.map((f) => ({ file: f.file }));
 
       // Max 2 sides belong to ID Card (Front + Back); any extras remain in regular photos
       if (idQueue.length > 2) {
@@ -1398,11 +1527,15 @@ export default function App() {
             });
           } catch (err) {
             const code = err instanceof Error ? err.message : '';
-            errors.push(
-              `${item.file.name}: ${
-                code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError
-              }`
-            );
+            const detail =
+              code === 'PDF_PASSWORD_PROTECTED'
+                ? t.pdfPasswordError
+                : code === 'PDF_EMPTY_FILE'
+                ? `${t.pdfLoadError} (0 bytes)`
+                : code && code !== 'PDF_INVALID_OR_CORRUPT'
+                ? `${t.pdfLoadError} (${code.slice(0, 80)})`
+                : t.pdfLoadError;
+            errors.push(`${item.file.name}: ${detail}`);
           }
         }
         if (addedDocs.length > 0) {
@@ -1601,36 +1734,9 @@ export default function App() {
       const errors: string[] = [];
       const classified = classifyLiveFiles(payload.files);
 
-      // Visually inspect photoFiles for ID cards (works even alongside PDFs/Excel or with WhatsApp filenames)
-      const detectedIdPhotos = [] as typeof classified.photoFiles;
-      const remainingPlainPhotos = [] as typeof classified.photoFiles;
-      for (const pf of classified.photoFiles) {
-        const likelyId = await isLikelyIdCardImage(liveFileToDataUrl(pf), pf.name);
-        if (likelyId) {
-          detectedIdPhotos.push(pf);
-        } else {
-          remainingPlainPhotos.push(pf);
-        }
-      }
-
-      if (classified.idCardFiles.length === 1 && remainingPlainPhotos.length === 1) {
-        detectedIdPhotos.push(remainingPlainPhotos.shift()!);
-      } else if (detectedIdPhotos.length === 1 && remainingPlainPhotos.length === 1) {
-        detectedIdPhotos.push(remainingPlainPhotos.shift()!);
-      } else if (
-        classified.idCardFiles.length === 0 &&
-        detectedIdPhotos.length === 0 &&
-        classified.pdfFiles.length === 0 &&
-        classified.excelFiles.length === 0 &&
-        remainingPlainPhotos.length === 2
-      ) {
-        detectedIdPhotos.push(
-          remainingPlainPhotos.shift()!,
-          remainingPlainPhotos.shift()!
-        );
-      }
-
-      const idCandidates = [...classified.idCardFiles, ...detectedIdPhotos];
+      // Generic photos always land in Multi Photo first (same clean behavior as QR & WhatsApp downloads).
+      const remainingPlainPhotos = [...classified.photoFiles];
+      const idCandidates = [...classified.idCardFiles];
       if (idCandidates.length > 2) {
         remainingPlainPhotos.unshift(...idCandidates.splice(2));
       }
@@ -1836,6 +1942,7 @@ export default function App() {
     clearCustomerPwaMode();
     setCustomerHomeDesk(null);
     setSharedTargetLaunch(false);
+    setShowLoginView(true);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.delete('send');
@@ -1956,13 +2063,30 @@ export default function App() {
     );
   }
 
-  // Gate 2: Require Google Sign-In
+  // Gate 2: Public Main Landing Page (web visitors) or direct Shop Login (desktop .exe / ?studio=1)
   if (!authUser) {
+    if (!showLoginView && !isDesktopApp && !studioOverride) {
+      return (
+        <LandingPage
+          lang={lang}
+          onChangeLang={setLang}
+          config={appConfig}
+          onOpenLogin={() => {
+            setShowLoginView(true);
+            window.scrollTo({ top: 0, behavior: 'auto' });
+          }}
+        />
+      );
+    }
+
     return (
       <AuthGate
         lang={lang}
         onChangeLang={setLang}
         t={t}
+        onBackToHome={
+          !isDesktopApp ? () => setShowLoginView(false) : undefined
+        }
       />
     );
   }
@@ -2036,7 +2160,7 @@ export default function App() {
   return (
     <>
       <div
-        className="no-print relative min-h-screen flex flex-col bg-[#F1F5F9] text-slate-900"
+        className="no-print relative min-h-screen flex flex-col vibrant-canvas text-slate-900"
         onDragEnter={(e) => {
           if (adminViewOpen || customerPreviewOpen) return;
           if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -2180,30 +2304,19 @@ export default function App() {
                     );
                     setEarningsModalOpen(true);
                   }}
-                  className="relative flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                  className="btn-3d btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap"
                 >
-                  <IndianRupee className="h-3.5 w-3.5 text-emerald-700" />
+                  <IndianRupee className="h-3.5 w-3.5 text-emerald-100" />
                   <span>{t.ratesEarningsBtn}</span>
-                  <span className="font-mono-tabular font-bold text-emerald-700">
-                    · ₹{todayEarningsTotal.toLocaleString('en-IN')}
+                  <span className="rounded-md bg-white/20 px-1.5 py-0.5 font-mono-tabular font-bold text-white">
+                    ₹{todayEarningsTotal.toLocaleString('en-IN')}
                   </span>
                   {!shopRates.ratesConfigured && (
                     <span
                       title={t.ratesSetupSubtitle}
-                      className="h-2 w-2 rounded-full bg-amber-500"
+                      className="h-2 w-2 rounded-full bg-amber-300"
                     />
                   )}
-                </button>
-              )}
-
-              {shopAccount?.deskCode && (
-                <button
-                  type="button"
-                  onClick={() => setQrModalOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
-                >
-                  <QrCode className="h-3.5 w-3.5" />
-                  <span>{t.deskQrBtn}</span>
                 </button>
               )}
 
@@ -2211,10 +2324,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setAdminViewOpen((prev) => !prev)}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`btn-3d inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap ${
                     adminViewOpen
-                      ? 'bg-slate-900 text-white'
-                      : 'border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                      ? 'btn-3d-dark'
+                      : 'btn-3d-violet'
                   }`}
                 >
                   <Shield className="h-3.5 w-3.5" />
@@ -2226,19 +2339,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSubModalOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                  className="btn-3d btn-3d-amber inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   <span>{t.authUpgradeBtn}</span>
                 </button>
               )}
 
-              <div className="flex items-center rounded-lg bg-slate-100 p-1">
+              <div className="flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5">
                 <Languages className="ml-1.5 mr-1 h-3.5 w-3.5 text-slate-500" />
                 <button
                   type="button"
                   onClick={() => setLang('en')}
-                  className={`rounded-md px-2 py-0.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`rounded-lg px-2.5 py-0.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                     lang === 'en'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2249,7 +2362,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setLang('ta')}
-                  className={`rounded-md px-2 py-0.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`rounded-lg px-2.5 py-0.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                     lang === 'ta'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2259,23 +2372,10 @@ export default function App() {
                 </button>
               </div>
 
-              {!isDesktopApp && (
-                <a
-                  href={WINDOWS_SETUP_EXE_URL}
-                  download="PrintPrep-Studio-Setup.exe"
-                  className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 whitespace-nowrap"
-                >
-                  <MonitorDown className="h-3.5 w-3.5 shrink-0" />
-                  <span>{lang === 'ta' ? 'Windows App (.exe)' : 'Windows App (.exe)'}</span>
-                </a>
-              )}
-
-              <PWAInstallButton lang={lang} variant="compact" />
-
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap"
+                className="btn-3d btn-3d-white inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-rose-600 whitespace-nowrap"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span>{t.authSignOutBtn}</span>
@@ -2293,7 +2393,7 @@ export default function App() {
           ) : (
             <>
               {/* Prominent Shop Identity Banner */}
-              <section className="atelier-banner rounded-2xl px-6 py-5 text-white shadow-lg shadow-slate-900/10">
+              <section className="card-3d atelier-banner-vibrant rounded-2xl border-violet-600 border-b-slate-950 px-6 py-5 text-white">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-start gap-4 min-w-0">
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/12 text-blue-100 ring-1 ring-white/20 backdrop-blur-xs">
@@ -2343,9 +2443,9 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => mixedFileInputRef.current?.click()}
-                      className="flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-sm transition-colors hover:bg-blue-50 whitespace-nowrap"
+                      className="btn-3d btn-3d-amber inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap"
                     >
-                      <Upload className="h-3.5 w-3.5 text-blue-700" />
+                      <Upload className="h-3.5 w-3.5" />
                       <span>{t.uploadMixedBtn}</span>
                     </button>
 
@@ -2359,14 +2459,14 @@ export default function App() {
                             setDesktopWaVisible(Boolean(vis));
                           });
                         }}
-                        className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                        className={`btn-3d inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap ${
                           desktopWaVisible
-                            ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/35'
-                            : 'border-white/25 bg-white/15 text-white hover:bg-white/25'
+                            ? 'btn-3d-whatsapp'
+                            : 'btn-3d-white text-emerald-700'
                         }`}
                         title="Show / Hide WhatsApp Web Panel (Ctrl+Shift+W)"
                       >
-                        <MessageCircle className="h-3.5 w-3.5 text-emerald-200" />
+                        <MessageCircle className="h-3.5 w-3.5" />
                         <span>
                           {lang === 'ta'
                             ? desktopWaVisible
@@ -2424,38 +2524,43 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => void handleStartOrResumeWatch()}
-                        className="flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/15 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/25 whitespace-nowrap"
+                        className="btn-3d btn-3d-sky inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap"
                       >
-                        <FolderSearch className="h-3.5 w-3.5 text-emerald-200" />
+                        <FolderSearch className="h-3.5 w-3.5" />
                         <span>{t.watchDownloadsBtn}</span>
                       </button>
                     )}
 
-                    <div className="flex items-center rounded-lg border border-white/15 bg-slate-950/35 p-1">
-                      <span className="px-2 text-[11px] font-semibold text-blue-100/80 whitespace-nowrap">
+                    <div className="flex items-center gap-1 rounded-xl border border-white/20 bg-slate-950/35 p-0.5">
+                      <span className="px-2 text-[11px] font-medium text-blue-100 whitespace-nowrap">
                         {t.paperSizeLabel}:
                       </span>
-                      {(['A4', 'A3'] as PaperSize[]).map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          onClick={() => setPaperSize(sz)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-                            paperSize === sz
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-blue-100 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          {sz}
-                        </button>
-                      ))}
+                      {(['A4', 'A3'] as PaperSize[]).map((sz) => {
+                        const active = paperSize === sz;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => setPaperSize(sz)}
+                            className={`rounded-lg px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                              active
+                                ? sz === 'A4'
+                                  ? 'btn-3d btn-3d-sky'
+                                  : 'btn-3d btn-3d-violet'
+                                : 'text-blue-100 hover:bg-white/15 hover:text-white'
+                            }`}
+                          >
+                            {sz}
+                          </button>
+                        );
+                      })}
                     </div>
                     <button
                       type="button"
                       onClick={() => setGuideOpen(true)}
-                      className="flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap"
+                      className="btn-3d btn-3d-white inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-violet-700 whitespace-nowrap"
                     >
-                      <BookOpen className="h-3.5 w-3.5 text-blue-200" />
+                      <BookOpen className="h-3.5 w-3.5" />
                       <span>{t.navGuide}</span>
                     </button>
                   </div>
@@ -2594,77 +2699,41 @@ export default function App() {
                   );
                 })()}
 
-                {/* Segmented Mode Selector: 1. ID Card -> 2. Passport -> 3. PDF -> 4. Excel -> 5. Photos */}
-                <div className="studio-card grid grid-cols-2 gap-2 p-1.5 sm:grid-cols-5">
+                {/* Colorful 3D Segmented Mode Selector: 1. ID Card -> 2. Passport -> 3. PDF -> 4. Excel -> 5. Photos */}
+                <div className="studio-card grid grid-cols-2 gap-2 p-2 sm:grid-cols-5">
                   {(
                     [
-                      [
-                        'idcard',
-                        t.tabIdCard,
-                        CreditCard,
-                        hasIdCard,
-                        hasIdCard ? (idFront && idBack ? '2' : '1') : '',
-                      ],
-                      [
-                        'passport',
-                        t.tabPassport,
-                        Camera,
-                        hasPassport,
-                        hasPassport ? `${passportPhotos.length}` : '',
-                      ],
-                      [
-                        'pdf',
-                        t.tabPdf,
-                        FileText,
-                        hasPdf,
-                        hasPdf ? `${selectedPdfCount}p` : '',
-                      ],
-                      [
-                        'excel',
-                        t.tabExcel,
-                        FileSpreadsheet,
-                        hasExcel,
-                        hasExcel ? `${excelSheets.length}` : '',
-                      ],
-                      [
-                        'photos',
-                        t.tabPhotos,
-                        Images,
-                        hasPhotos,
-                        hasPhotos ? `${photos.length}` : '',
-                      ],
+                      ['idcard', t.tabIdCard, CreditCard, hasIdCard, hasIdCard ? (idFront && idBack ? '2' : '1') : '', 'btn-3d-blue', 'border-blue-200 bg-blue-50/75 text-blue-900 hover:bg-blue-100/80', 'text-blue-600'],
+                      ['passport', t.tabPassport, Camera, hasPassport, hasPassport ? `${passportPhotos.length}` : '', 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/75 text-indigo-900 hover:bg-indigo-100/80', 'text-indigo-600'],
+                      ['pdf', t.tabPdf, FileText, hasPdf, hasPdf ? `${selectedPdfCount}p` : '', 'btn-3d-rose', 'border-rose-200 bg-rose-50/75 text-rose-900 hover:bg-rose-100/80', 'text-rose-600'],
+                      ['excel', t.tabExcel, FileSpreadsheet, hasExcel, hasExcel ? `${excelSheets.length}` : '', 'btn-3d-emerald', 'border-teal-200 bg-teal-50/75 text-teal-900 hover:bg-teal-100/80', 'text-teal-600'],
+                      ['photos', t.tabPhotos, Images, hasPhotos, hasPhotos ? `${photos.length}` : '', 'btn-3d-amber', 'border-amber-200 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80', 'text-amber-600'],
                     ] as const
-                  ).map(([key, label, Icon, hasLoaded, countBadge]) => {
+                  ).map(([key, label, Icon, hasLoaded, countBadge, active3d, idleStyle, iconColor]) => {
                     const active = mode === key;
                     return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setMode(key)}
-                    className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold transition-all whitespace-nowrap ${
-                      active
-                        ? 'bg-blue-700 text-white shadow-md shadow-blue-700/20'
-                        : hasLoaded
-                        ? 'border border-emerald-200 bg-emerald-50/85 text-emerald-900 hover:bg-emerald-100/80'
-                        : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{label}</span>
-                    {hasLoaded && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold shrink-0 ${
-                          active
-                            ? 'bg-white/20 text-white'
-                            : 'bg-emerald-600 text-white'
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setMode(key)}
+                        className={`btn-3d flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-bold whitespace-nowrap ${
+                          active ? active3d : idleStyle
                         }`}
                       >
-                        {countBadge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : iconColor}`} />
+                        <span className="truncate">{label}</span>
+                        {hasLoaded && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold shrink-0 ${
+                              active ? 'bg-white/25 text-white' : 'bg-white text-slate-800 shadow-2xs'
+                            }`}
+                          >
+                            {countBadge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
             </div>
 
             {/* 2-Column Workspace */}
@@ -2679,6 +2748,7 @@ export default function App() {
                     onChangeFront={setIdFront}
                     onChangeBack={setIdBack}
                     onChangeSettings={setIdSettings}
+                    onMoveToPhotos={() => void handleMoveIdCardToPhotos()}
                   />
                 )}
 
@@ -2745,6 +2815,8 @@ export default function App() {
                     t={t}
                     onChangePhotos={setPhotos}
                     onChangeSettings={setPhotoSettings}
+                    idCardCount={(idFront ? 1 : 0) + (idBack ? 1 : 0)}
+                    onMergeFromIdCard={() => void handleMoveIdCardToPhotos()}
                     onMoveToIdCard={
                       photos.length === 2
                         ? () => {

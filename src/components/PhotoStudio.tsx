@@ -37,6 +37,8 @@ interface PhotoStudioProps {
   onChangePhotos: (photos: PhotoItem[]) => void;
   onChangeSettings: (settings: PhotoSettings) => void;
   onMoveToIdCard?: () => void;
+  idCardCount?: number;
+  onMergeFromIdCard?: () => void;
 }
 
 export const PhotoStudio: React.FC<PhotoStudioProps> = ({
@@ -46,6 +48,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   onChangePhotos,
   onChangeSettings,
   onMoveToIdCard,
+  idCardCount = 0,
+  onMergeFromIdCard,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
@@ -267,6 +271,18 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     <span>{t.moveToIdCardBtn}</span>
                   </button>
                 )}
+                {idCardCount > 0 && onMergeFromIdCard && (
+                  <button
+                    type="button"
+                    onClick={onMergeFromIdCard}
+                    className="btn-3d btn-3d-blue flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+                  >
+                    <CreditCard className="h-3.5 w-3.5" />
+                    <span>
+                      + {t.mergeIdCardIntoPhotosBtn} ({idCardCount})
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={autoColorAllPhotos}
@@ -389,25 +405,33 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 {t.sheetSizeLabel}
               </label>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                {PHOTO_SHEET_SPECS.filter((s) => s.id !== '6x8').map((spec) => (
-                  <button
-                    key={spec.id}
-                    type="button"
-                    onClick={() =>
-                      onChangeSettings({
-                        ...settings,
-                        sheetSize: spec.id as PaperSize,
-                      })
-                    }
-                    className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      settings.sheetSize === spec.id
-                        ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {spec.shortLabel}
-                  </button>
-                ))}
+                {PHOTO_SHEET_SPECS.filter((s) => s.id !== '6x8').map((spec) => {
+                  const isActive = settings.sheetSize === spec.id;
+                  const toneMap: Record<string, { active: string; idle: string }> = {
+                    '4x6': { active: 'btn-3d-sky', idle: 'border-sky-200 bg-sky-50/75 text-sky-900 hover:bg-sky-100/80' },
+                    '5x7': { active: 'btn-3d-emerald', idle: 'border-teal-200 bg-teal-50/75 text-teal-900 hover:bg-teal-100/80' },
+                    A4: { active: 'btn-3d-blue', idle: 'border-blue-200 bg-blue-50/75 text-blue-900 hover:bg-blue-100/80' },
+                    A3: { active: 'btn-3d-amber', idle: 'border-amber-200 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80' },
+                  };
+                  const tone = toneMap[spec.id] ?? toneMap.A4;
+                  return (
+                    <button
+                      key={spec.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeSettings({
+                          ...settings,
+                          sheetSize: spec.id as PaperSize,
+                        })
+                      }
+                      className={`btn-3d rounded-xl px-3 py-2 text-xs font-bold whitespace-nowrap ${
+                        isActive ? tone.active : tone.idle
+                      }`}
+                    >
+                      {spec.shortLabel}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -419,12 +443,12 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {(
                   [
-                    { id: '1-up', lbl: t.layout1Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset },
-                    { id: '2-up', lbl: t.layout2Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset },
-                    { id: '4-up', lbl: t.layout4Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset },
-                    { id: '6-up', lbl: t.layout6Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset },
-                    { id: '8-up', lbl: t.layout8Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset },
-                    { id: 'custom', lbl: t.photoSizeCustom, sizePreset: 'custom' as PhotoPrintSizePreset },
+                    { id: '1-up', lbl: t.layout1Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset, active: 'btn-3d-blue', idle: 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80' },
+                    { id: '2-up', lbl: t.layout2Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset, active: 'btn-3d-blue', idle: 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80' },
+                    { id: '4-up', lbl: t.layout4Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset, active: 'btn-3d-blue', idle: 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80' },
+                    { id: '6-up', lbl: t.layout6Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset, active: 'btn-3d-sky', idle: 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100/80' },
+                    { id: '8-up', lbl: t.layout8Up, sizePreset: 'auto-grid' as PhotoPrintSizePreset, active: 'btn-3d-sky', idle: 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100/80' },
+                    { id: 'custom', lbl: t.photoSizeCustom, sizePreset: 'custom' as PhotoPrintSizePreset, active: 'btn-3d-violet', idle: 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80' },
                   ] as const
                 ).map((opt) => {
                   const isActive =
@@ -442,10 +466,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                           preset: opt.id === 'custom' ? settings.preset : (opt.id as PhotoLayoutPreset),
                         })
                       }
-                      className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors truncate whitespace-nowrap ${
-                        isActive
-                          ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      className={`btn-3d rounded-xl px-3 py-2 text-xs font-bold truncate whitespace-nowrap ${
+                        isActive ? opt.active : opt.idle
                       }`}
                     >
                       {opt.lbl}

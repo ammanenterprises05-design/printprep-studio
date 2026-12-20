@@ -256,10 +256,10 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                 key={id}
                 type="button"
                 onClick={() => onChangeSettings({ ...settings, presetId: id })}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                className={`btn-3d rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${
                   settings.presetId === id
-                    ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    ? 'btn-3d-violet'
+                    : 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80'
                 }`}
               >
                 {label}
@@ -316,9 +316,17 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
           <label className="mb-1.5 block text-xs font-semibold text-slate-700">
             {t.sheetSizeLabel}
           </label>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
             {PHOTO_SHEET_SPECS.map((spec) => {
               const active = settings.sheetSize === spec.id;
+              const toneMap: Record<string, { active: string; idle: string }> = {
+                '4x6': { active: 'btn-3d-sky', idle: 'border-sky-200 bg-sky-50/75 text-sky-900 hover:bg-sky-100/80' },
+                '5x7': { active: 'btn-3d-emerald', idle: 'border-teal-200 bg-teal-50/75 text-teal-900 hover:bg-teal-100/80' },
+                '6x8': { active: 'btn-3d-violet', idle: 'border-indigo-200 bg-indigo-50/75 text-indigo-900 hover:bg-indigo-100/80' },
+                A4: { active: 'btn-3d-blue', idle: 'border-blue-200 bg-blue-50/75 text-blue-900 hover:bg-blue-100/80' },
+                A3: { active: 'btn-3d-amber', idle: 'border-amber-200 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80' },
+              };
+              const tone = toneMap[spec.id] ?? toneMap.A4;
               return (
                 <button
                   key={spec.id}
@@ -326,14 +334,12 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                   onClick={() =>
                     onChangeSettings({ ...settings, sheetSize: spec.id })
                   }
-                  className={`rounded-lg border px-2.5 py-2 text-center transition-colors ${
-                    active
-                      ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  className={`btn-3d rounded-xl px-2.5 py-2 text-center ${
+                    active ? tone.active : tone.idle
                   }`}
                 >
                   <div className="text-xs font-bold">{spec.shortLabel}</div>
-                  <div className="text-[10px] text-slate-500">
+                  <div className={`text-[10px] tabular-nums ${active ? 'text-white/85' : 'text-slate-600'}`}>
                     {Math.round(spec.wMm)}×{Math.round(spec.hMm)} mm
                   </div>
                 </button>
@@ -416,10 +422,10 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                     key={cnt}
                     type="button"
                     onClick={() => applyQuickCount(cnt)}
-                    className={`rounded-lg border px-2.5 py-1.5 font-mono-tabular text-xs font-semibold transition-colors ${
+                    className={`btn-3d rounded-xl px-3 py-1.5 font-mono-tabular text-xs font-bold ${
                       totalCopies === cnt
-                        ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        ? 'btn-3d-blue'
+                        : 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80'
                     }`}
                   >
                     {cnt}
@@ -428,10 +434,10 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                 <button
                   type="button"
                   onClick={() => applyQuickCount(activePlan.capacityPerSheet)}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`btn-3d rounded-xl px-3 py-1.5 text-xs font-bold ${
                     totalCopies === activePlan.capacityPerSheet
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      ? 'btn-3d-emerald'
+                      : 'border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100/80'
                   }`}
                 >
                   {t.fillSheetBtn} ({activePlan.capacityPerSheet})

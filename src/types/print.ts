@@ -101,9 +101,10 @@ export interface ExcelSettings {
   orientation: ExcelOrientation;
   fitAllColumns: boolean;
   fitEntireSheet: boolean;
+  fillFullPage?: boolean;
   repeatHeader: boolean;
   showGridlines: boolean;
-  fontScale: number; // 0.75..1.2
+  fontScale: number; // 0.75..2.0
   marginMm: number;
 }
 
@@ -314,6 +315,7 @@ export interface LiveCustomerJobFileMeta {
 
 export interface LiveCustomerJobFile extends LiveCustomerJobFileMeta {
   dataBase64: string;
+  dataBytes?: Uint8Array;
 }
 
 export interface LiveCustomerJobMeta {

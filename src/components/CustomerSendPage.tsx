@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -14,6 +16,7 @@ import {
   Printer,
   Send,
   ShieldCheck,
+  User,
   X,
 } from 'lucide-react';
 import type { Lang } from '../types/print';
@@ -62,12 +65,16 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
   const docInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
+  const [step, setStep] = useState<1 | 2>(1);
   const [customerName, setCustomerName] = useState('');
+
   // Default Print Type = Black & White (B&W); customer can tap to switch to Color
   const [printColor, setPrintColor] = useState<'color' | 'bw'>('bw');
   const [copies, setCopies] = useState(1);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
+  const [sendStage, setSendStage] = useState<'preparing' | 'uploading' | null>(null);
+  const [sendProgress, setSendProgress] = useState(0);
   const [error, setError] = useState('');
   const [sentSummary, setSentSummary] = useState<{
     name: string;
@@ -119,6 +126,17 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
       })
     : '';
 
+  const handleNextStep = () => {
+    setError('');
+    const cleanName = customerName.trim().slice(0, BLUEPRINT_LIMITS.customerNameMax);
+    if (!cleanName) {
+      setError(t.customerErrorName);
+      return;
+    }
+    setCustomerName(cleanName);
+    setStep(2);
+  };
+
   const handleAddFiles = (list: FileList | null) => {
     if (!list) return;
     setError('');
@@ -130,12 +148,43 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
     setSelectedFiles((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const handleDirectWhatsApp = () => {
+    if (!waShareUrl) return;
+    if (
+      selectedFiles.length > 0 &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: selectedFiles })
+    ) {
+      const cleanName = customerName.trim() || 'Customer';
+      const toneText = printColor === 'bw' ? 'B&W' : 'Color';
+      void navigator
+        .share({
+          files: selectedFiles,
+          title: shopName || t.brand,
+          text: `Name: ${cleanName} | ${toneText} | ${copies} Copies (${shopName || t.brand})`,
+        })
+        .catch(() => {
+          window.location.href = waShareUrl;
+        });
+      return;
+    }
+
+    window.location.href = waShareUrl;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
+    if (step === 1) {
+      handleNextStep();
+      return;
+    }
+
     const cleanName = customerName.trim().slice(0, BLUEPRINT_LIMITS.customerNameMax);
     if (!cleanName) {
+      setStep(1);
       setError(t.customerErrorName);
       return;
     }
@@ -145,6 +194,8 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
     }
 
     setSending(true);
+    setSendStage('preparing');
+    setSendProgress(5);
     try {
       const count = selectedFiles.length;
       await sendFilesToShopDesk({
@@ -153,6 +204,8 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
         printColor,
         copies,
         files: selectedFiles,
+        onStageChange: setSendStage,
+        onProgress: setSendProgress,
       });
       setSentSummary({
         name: cleanName,
@@ -188,14 +241,16 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
       }
     } finally {
       setSending(false);
+      setSendStage(null);
+      setSendProgress(0);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] px-3.5 py-4 text-slate-900 sm:px-4 sm:py-6">
+    <div className="min-h-screen vibrant-canvas px-3.5 py-4 text-slate-900 sm:px-4 sm:py-8">
       <div className="mx-auto max-w-md space-y-3.5">
-        {/* Clean Shop Header Banner */}
-        <div className="atelier-banner flex items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-white shadow-md shadow-slate-900/10">
+        {/* Vibrant 3D Shop Header */}
+        <div className="card-3d atelier-banner-vibrant flex items-center justify-between gap-3 rounded-2xl border-indigo-700 border-b-slate-950 px-4 py-3.5 text-white">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white ring-1 ring-white/20">
               <Printer className="h-5 w-5" />
@@ -234,22 +289,27 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
         </div>
 
         {sentSummary ? (
-          <div className="studio-card rounded-2xl border-emerald-200 p-6 text-center space-y-4">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+          <div className="card-3d rounded-2xl border-teal-200 border-b-teal-600 bg-gradient-to-b from-teal-50 to-white p-6 text-center space-y-4">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-teal-100 text-teal-600 ring-1 ring-teal-200">
               <CheckCircle2 className="h-8 w-8" />
             </div>
             <div className="space-y-2">
-              <h1 className="font-display text-lg font-bold text-slate-900">
+              <h1 className="font-display text-xl font-extrabold text-slate-900">
                 {t.customerSentSuccessTitle}
               </h1>
-              <div className="inline-flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800">
-                <span className="text-blue-700">{sentSummary.name}</span>
-                <span className="text-slate-300">•</span>
-                <span>{sentSummary.count} {isTa ? 'ஃபைல்' : sentSummary.count === 1 ? 'file' : 'files'}</span>
-                <span className="text-slate-300">•</span>
-                <span>{sentSummary.color === 'bw' ? 'B&W' : isTa ? 'கலர்' : 'Color'}</span>
-                <span className="text-slate-300">•</span>
-                <span>{sentSummary.copies}x</span>
+              <div className="inline-flex flex-wrap items-center justify-center gap-2 text-xs font-medium text-slate-600">
+                <span className="font-semibold text-slate-900">{sentSummary.name}</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="tabular-nums">
+                  {sentSummary.count}{' '}
+                  {isTa ? 'ஃபைல்' : sentSummary.count === 1 ? 'file' : 'files'}
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>
+                  {sentSummary.color === 'bw' ? 'B&W' : isTa ? 'கலர்' : 'Color'}
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="tabular-nums">{sentSummary.copies}x</span>
               </div>
               <p className="text-xs leading-relaxed text-slate-600">
                 {t.customerSentSuccessDesc}
@@ -260,374 +320,439 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
               onClick={() => {
                 setSentSummary(null);
                 setError('');
+                setStep(2);
               }}
-              className="w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-blue-700/20 transition-colors hover:bg-blue-800"
+              className="btn-3d btn-3d-blue w-full min-h-[48px] rounded-xl px-4 py-3 text-sm font-bold"
             >
               {t.customerSendMoreBtn}
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="studio-card rounded-2xl p-4 sm:p-5 space-y-5">
+          <form onSubmit={handleSubmit} className="card-3d rounded-2xl border-indigo-200 border-b-indigo-500 bg-white/95 p-4 sm:p-5 space-y-4">
+            {/* Compact 2-Step Progress Indicator */}
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  step === 1
+                    ? 'bg-[#0f172a] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <span className="font-mono-tabular">1</span>
+                <span>{isTa ? 'உங்கள் பெயர்' : 'Your Name'}</span>
+              </button>
+              <div className="h-0.5 flex-1 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full rounded-full bg-[#1d4ed8] transition-all ${
+                    step === 2 ? 'w-full' : 'w-1/3'
+                  }`}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!customerName.trim()}
+                onClick={handleNextStep}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                  step === 2
+                    ? 'bg-[#0f172a] text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                <span className="font-mono-tabular">2</span>
+                <span>{isTa ? 'ஃபைல் & அனுப்பு' : 'Files & Send'}</span>
+              </button>
+            </div>
+
             {sharedNoticeCount > 0 && (
-              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-800">
+              <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-medium text-emerald-800">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                 <span>
-                  {isTa
-                    ? `WhatsApp-லிருந்து ${sharedNoticeCount} ஃபைல் பெறப்பட்டது! பெயர் உள்ளிட்டு அனுப்பு அழுத்தவும்.`
-                    : `Loaded ${sharedNoticeCount} file(s)! Enter your name and tap Send.`}
+                  {step === 1
+                    ? isTa
+                      ? `WhatsApp-லிருந்து ${sharedNoticeCount} ஃபைல் தயாராக உள்ளது! உங்கள் பெயரை உள்ளிட்டு Next அழுத்தவும்.`
+                      : `${sharedNoticeCount} file(s) ready! Enter your name and tap Next.`
+                    : isTa
+                    ? `WhatsApp-லிருந்து ${sharedNoticeCount} ஃபைல் இணைக்கப்பட்டது! அனுப்பு அழுத்தவும்.`
+                    : `Loaded ${sharedNoticeCount} file(s)! Tap Send to continue.`}
                 </span>
               </div>
             )}
 
             {error && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700">
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
                 {error}
               </div>
             )}
 
-            {/* STEP 1: Customer Name */}
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-700 font-mono-tabular text-[11px] font-bold text-white">
-                  1
-                </span>
-                <label
-                  htmlFor="customer-name-input"
-                  className="text-xs font-bold text-slate-900"
-                >
-                  {t.customerNameLabel} <span className="text-red-600">*</span>
-                </label>
-              </div>
-              <input
-                id="customer-name-input"
-                type="text"
-                required
-                maxLength={BLUEPRINT_LIMITS.customerNameMax}
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder={t.customerNamePlaceholder}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none sm:text-sm"
-              />
-            </div>
-
-            {/* STEP 2: Pick Photos / PDF / Camera */}
-            <div className="space-y-2.5 border-t border-slate-100 pt-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-700 font-mono-tabular text-[11px] font-bold text-white">
-                    2
-                  </span>
-                  <span className="text-xs font-bold text-slate-900">
-                    {isTa ? 'ஃபைல் அல்லது போட்டோ தேர்வு' : 'Choose Files or Photo'}
-                  </span>
+            {step === 1 ? (
+              /* PAGE 1: Customer Name + Next */
+              <div className="space-y-4 py-2">
+                <div className="space-y-1.5 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
+                    <User className="h-6 w-6" />
+                  </div>
+                  <h1 className="font-display pt-1 text-xl font-extrabold text-slate-900">
+                    {isTa ? 'உங்கள் பெயரை உள்ளிடவும்' : 'Enter Your Name'}
+                  </h1>
+                  <p className="text-xs text-slate-500">
+                    {isTa
+                      ? 'கடை கவுண்டரில் உங்கள் பிரிண்டை உடனே அடையாளம் காண பெயர் உதவும்.'
+                      : 'So the counter can identify your print order immediately.'}
+                  </p>
                 </div>
-                <span className="font-mono-tabular text-[11px] font-semibold text-slate-500">
-                  {selectedFiles.length}/{MAX_UPLOAD_FILES}
-                </span>
-              </div>
 
-              <input
-                ref={photoInputRef}
-                type="file"
-                multiple
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  handleAddFiles(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <input
-                ref={docInputRef}
-                type="file"
-                multiple
-                accept="application/pdf,.pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
-                className="hidden"
-                onChange={(e) => {
-                  handleAddFiles(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => {
-                  handleAddFiles(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-
-              {/* Clean 3-Tile Action Grid */}
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => photoInputRef.current?.click()}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-2 py-3.5 text-center transition-colors hover:border-blue-400 hover:bg-blue-50 active:scale-[0.98]"
-                >
-                  <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-blue-700 shadow-2xs ring-1 ring-blue-100">
-                    <ImageIcon className="h-4.5 w-4.5" />
-                  </span>
-                  <span className="text-[11px] font-bold leading-tight text-slate-900">
-                    {isTa ? 'போட்டோ / ID' : 'Photo / ID'}
-                  </span>
-                  <span className="text-[10px] text-slate-500">Gallery</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => docInputRef.current?.click()}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-2 py-3.5 text-center transition-colors hover:border-emerald-400 hover:bg-emerald-50 active:scale-[0.98]"
-                >
-                  <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-emerald-700 shadow-2xs ring-1 ring-emerald-100">
-                    <FileText className="h-4.5 w-4.5" />
-                  </span>
-                  <span className="text-[11px] font-bold leading-tight text-slate-900">
-                    {isTa ? 'PDF / Excel' : 'PDF / Excel'}
-                  </span>
-                  <span className="text-[10px] text-slate-500">
-                    {isTa ? 'ஆவணம்' : 'Documents'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-3.5 text-center transition-colors hover:border-indigo-400 hover:bg-indigo-50 active:scale-[0.98]"
-                >
-                  <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-indigo-700 shadow-2xs ring-1 ring-indigo-100">
-                    <Camera className="h-4.5 w-4.5" />
-                  </span>
-                  <span className="text-[11px] font-bold leading-tight text-slate-900">
-                    {isTa ? 'கேமரா' : 'Camera'}
-                  </span>
-                  <span className="text-[10px] text-slate-500">
-                    {isTa ? 'படம் எடு' : 'Take Photo'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Selected Files List */}
-              {selectedFiles.length > 0 && (
-                <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/75 p-2">
-                  {selectedFiles.map((file, idx) => {
-                    const isPdf = file.name.toLowerCase().endsWith('.pdf');
-                    const isExcel = /\.(xlsx?|csv)$/i.test(file.name);
-                    return (
-                      <div
-                        key={`${file.name}-${idx}`}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 shadow-2xs"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {isPdf ? (
-                            <FileText className="h-4 w-4 shrink-0 text-red-600" />
-                          ) : isExcel ? (
-                            <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
-                          ) : (
-                            <ImageIcon className="h-4 w-4 shrink-0 text-blue-700" />
-                          )}
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-slate-800">
-                              {file.name}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {formatBytes(file.size)}
-                            </div>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveFile(idx)}
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                          aria-label="Remove file"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Collapsible WhatsApp File Help (Keeps UI Clean by Default) */}
-              <div className="rounded-xl border border-slate-200/90 bg-slate-50/70">
-                <button
-                  type="button"
-                  onClick={() => setShowWaHelp((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-semibold text-slate-700 hover:text-slate-900"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <HelpCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                    <span>{t.customerWhatsappGuideTitle}</span>
-                  </span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
-                      showWaHelp ? 'rotate-180' : ''
-                    }`}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="customer-name-input"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {t.customerNameLabel} <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="customer-name-input"
+                    type="text"
+                    required
+                    autoFocus
+                    maxLength={BLUEPRINT_LIMITS.customerNameMax}
+                    value={customerName}
+                    onChange={(e) => {
+                      setCustomerName(e.target.value);
+                      if (error) setError('');
+                    }}
+                    placeholder={t.customerNamePlaceholder}
+                    className="w-full min-h-[48px] rounded-xl border border-indigo-200 bg-white px-4 py-3 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-3 focus:ring-blue-600/15 focus:outline-none"
                   />
+                </div>
+
+                <button
+                  type="submit"
+                  className="btn-3d btn-3d-blue flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold"
+                >
+                  <span>{isTa ? 'அடுத்து (Next)' : 'Next'}</span>
+                  <ArrowRight className="h-4 w-4" />
                 </button>
-                {showWaHelp && (
-                  <div className="border-t border-slate-200/80 px-3 py-2.5 space-y-1.5 text-[11px] leading-relaxed text-slate-600">
-                    <div className="flex items-start gap-2">
-                      <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 font-mono-tabular text-[10px] font-bold text-white">
-                        1
-                      </span>
-                      <span>{t.customerWhatsappGuideStep1}</span>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 font-mono-tabular text-[10px] font-bold text-white">
-                        2
-                      </span>
-                      <span>{t.customerWhatsappGuideStep2}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
 
-            {/* STEP 3: Print Type (B&W Default) & Copies */}
-            <div className="space-y-2.5 border-t border-slate-100 pt-4">
-              <div className="flex items-center gap-2">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-700 font-mono-tabular text-[11px] font-bold text-white">
-                  3
-                </span>
-                <span className="text-xs font-bold text-slate-900">
-                  {isTa ? 'பிரிண்ட் வகை & நகல்கள்' : 'Print Type & Copies'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-[1.4fr_1fr] gap-2.5">
-                {/* Print Type: B&W selected by default, easy 1-tap Color switch */}
-                <div>
-                  <span className="block text-[11px] font-semibold text-slate-600">
-                    {t.customerPrintTypeLabel}
-                  </span>
-                  <div className="mt-1 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-                    <button
-                      type="button"
-                      onClick={() => setPrintColor('bw')}
-                      className={`rounded-lg py-2 text-xs font-bold transition-all ${
-                        printColor === 'bw'
-                          ? 'bg-slate-900 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      B&amp;W
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPrintColor('color')}
-                      className={`rounded-lg py-2 text-xs font-bold transition-all ${
-                        printColor === 'color'
-                          ? 'bg-blue-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {isTa ? 'கலர்' : 'Color'}
-                    </button>
-                  </div>
+                <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-snug text-slate-500">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span>{t.customerPrivacyNote}</span>
                 </div>
-
-                {/* Touch-Friendly Copies Stepper */}
-                <div>
-                  <span className="block text-[11px] font-semibold text-slate-600">
-                    {t.customerCopiesLabel}
-                  </span>
-                  <div className="mt-1 flex items-center justify-between rounded-xl border border-slate-200 bg-white p-1">
-                    <button
-                      type="button"
-                      onClick={() => setCopies((c) => Math.max(1, c - 1))}
-                      disabled={copies <= 1}
-                      aria-label="Decrease copies"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 transition-colors hover:bg-slate-200 disabled:opacity-40"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="font-mono-tabular text-sm font-bold text-slate-900">
-                      {copies}
+              </div>
+            ) : (
+              /* PAGE 2: Files + Print Options + Send + Direct Send to WhatsApp */
+              <div className="space-y-4">
+                {/* Compact Name Bar with Edit */}
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <User className="h-4 w-4 shrink-0 text-blue-700" />
+                    <span className="truncate text-xs font-bold text-slate-900">
+                      {customerName}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setCopies((c) => Math.min(99, c + 1))}
-                      disabled={copies >= 99}
-                      aria-label="Increase copies"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 transition-colors hover:bg-slate-200 disabled:opacity-40"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
                   </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Primary Send Button */}
-            <button
-              type="submit"
-              disabled={sending}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3.5 text-sm font-bold text-white shadow-md shadow-blue-700/20 transition-colors hover:bg-blue-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300"
-            >
-              <Send className="h-4 w-4" />
-              <span>
-                {sending
-                  ? t.customerSendingBtn
-                  : selectedFiles.length > 0
-                  ? `${t.customerSendBtn} (${selectedFiles.length})`
-                  : t.customerSendBtn}
-              </span>
-            </button>
-
-            {/* Compact Shop WhatsApp Fallback (Optional) */}
-            {waShareUrl && (
-              <div className="border-t border-slate-100 pt-3.5 space-y-2">
-                {selectedFiles.length > 0 &&
-                typeof navigator !== 'undefined' &&
-                typeof navigator.canShare === 'function' &&
-                navigator.canShare({ files: selectedFiles }) ? (
                   <button
                     type="button"
                     onClick={() => {
-                      const cleanName = customerName.trim() || 'Customer';
-                      const toneText = printColor === 'bw' ? 'B&W' : 'Color';
-                      void navigator
-                        .share({
-                          files: selectedFiles,
-                          title: shopName || t.brand,
-                          text: `Name: ${cleanName} | ${toneText} | ${copies} Copies (${shopName || t.brand})`,
-                        })
-                        .catch(() => {});
+                      setError('');
+                      setStep(1);
                     }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-800 transition-colors hover:bg-emerald-100"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
                   >
-                    <MessageCircle className="h-4 w-4 shrink-0 text-emerald-700" />
-                    <span>
-                      {isTa
-                        ? `ஃபைலை WhatsApp-ல் அனுப்பு (${selectedFiles.length})`
-                        : `Send via WhatsApp (${selectedFiles.length} file${selectedFiles.length > 1 ? 's' : ''})`}
+                    <ArrowLeft className="h-3 w-3" />
+                    <span>{isTa ? 'பெயர் மாற்று' : 'Edit'}</span>
+                  </button>
+                </div>
+
+                {/* File Selection */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">
+                      {isTa ? 'ஃபைல் அல்லது போட்டோ தேர்வு' : 'Choose Files or Photo'}
+                    </span>
+                    <span className="font-mono-tabular text-[11px] font-semibold text-slate-500">
+                      {selectedFiles.length}/{MAX_UPLOAD_FILES}
+                    </span>
+                  </div>
+
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleAddFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={docInputRef}
+                    type="file"
+                    multiple
+                    accept="application/pdf,.pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleAddFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleAddFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="btn-3d btn-3d-sky flex flex-col items-center justify-center gap-1.5 rounded-2xl px-2 py-4 text-center"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 text-white">
+                        <ImageIcon className="h-5 w-5" />
+                      </span>
+                      <span className="text-xs font-bold leading-tight text-white">
+                        {isTa ? 'போட்டோ / ID' : 'Photo / ID'}
+                      </span>
+                      <span className="text-[10px] font-medium text-sky-100">Gallery</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => docInputRef.current?.click()}
+                      className="btn-3d btn-3d-rose flex flex-col items-center justify-center gap-1.5 rounded-2xl px-2 py-4 text-center"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 text-white">
+                        <FileText className="h-5 w-5" />
+                      </span>
+                      <span className="text-xs font-bold leading-tight text-white">
+                        PDF / Excel
+                      </span>
+                      <span className="text-[10px] font-medium text-rose-100">
+                        {isTa ? 'ஆவணம்' : 'Documents'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="btn-3d btn-3d-violet flex flex-col items-center justify-center gap-1.5 rounded-2xl px-2 py-4 text-center"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 text-white">
+                        <Camera className="h-5 w-5" />
+                      </span>
+                      <span className="text-xs font-bold leading-tight text-white">
+                        {isTa ? 'கேமரா' : 'Camera'}
+                      </span>
+                      <span className="text-[10px] font-medium text-indigo-100">
+                        {isTa ? 'படம் எடு' : 'Take Photo'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Selected Files List */}
+                  {selectedFiles.length > 0 && (
+                    <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/75 p-2">
+                      {selectedFiles.map((file, idx) => {
+                        const isPdf = file.name.toLowerCase().endsWith('.pdf');
+                        const isExcel = /\.(xlsx?|csv)$/i.test(file.name);
+                        return (
+                          <div
+                            key={`${file.name}-${idx}`}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 shadow-2xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {isPdf ? (
+                                <FileText className="h-4 w-4 shrink-0 text-red-600" />
+                              ) : isExcel ? (
+                                <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
+                              ) : (
+                                <ImageIcon className="h-4 w-4 shrink-0 text-blue-700" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-semibold text-slate-800">
+                                  {file.name}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {formatBytes(file.size)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFile(idx)}
+                              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              aria-label="Remove file"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Collapsible WhatsApp File Help */}
+                  <div className="rounded-xl border border-slate-200/90 bg-slate-50/70">
+                    <button
+                      type="button"
+                      onClick={() => setShowWaHelp((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-semibold text-slate-700 hover:text-slate-900"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <HelpCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span>{t.customerWhatsappGuideTitle}</span>
+                      </span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                          showWaHelp ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {showWaHelp && (
+                      <div className="border-t border-slate-200/80 px-3 py-2.5 space-y-1.5 text-[11px] leading-relaxed text-slate-600">
+                        <div className="flex items-start gap-2">
+                          <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 font-mono-tabular text-[10px] font-bold text-white">
+                            1
+                          </span>
+                          <span>{t.customerWhatsappGuideStep1}</span>
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 font-mono-tabular text-[10px] font-bold text-white">
+                            2
+                          </span>
+                          <span>{t.customerWhatsappGuideStep2}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Print Type & Copies — Colorful 3D Touch Controls */}
+                <div className="grid grid-cols-[1.35fr_1fr] gap-3 border-t border-slate-100 pt-3.5">
+                  <div>
+                    <span className="block text-[11px] font-bold text-slate-700">
+                      {t.customerPrintTypeLabel}
+                    </span>
+                    <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPrintColor('bw')}
+                        className={`btn-3d min-h-[44px] rounded-xl text-xs font-bold ${
+                          printColor === 'bw'
+                            ? 'btn-3d-dark'
+                            : 'btn-3d-white text-slate-700'
+                        }`}
+                      >
+                        B&amp;W
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintColor('color')}
+                        className={`btn-3d min-h-[44px] rounded-xl text-xs font-bold ${
+                          printColor === 'color'
+                            ? 'btn-3d-amber'
+                            : 'border-amber-200 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80'
+                        }`}
+                      >
+                        {isTa ? 'கலர்' : 'Color'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-[11px] font-bold text-slate-700">
+                      {t.customerCopiesLabel}
+                    </span>
+                    <div className="mt-1.5 flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setCopies((c) => Math.max(1, c - 1))}
+                        disabled={copies <= 1}
+                        aria-label="Decrease copies"
+                        className="btn-3d btn-3d-white flex h-[44px] w-[44px] items-center justify-center rounded-xl disabled:opacity-40"
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <span className="font-mono-tabular text-base font-extrabold text-slate-900">
+                        {copies}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCopies((c) => Math.min(99, c + 1))}
+                        disabled={copies >= 99}
+                        aria-label="Increase copies"
+                        className="btn-3d btn-3d-emerald flex h-[44px] w-[44px] items-center justify-center rounded-xl disabled:opacity-40"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Primary Send to Shop Counter Button + Live Gradient Progress */}
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={sending}
+                    className="btn-3d btn-3d-blue relative flex w-full min-h-[50px] items-center justify-center gap-2 overflow-hidden rounded-xl px-4 py-3.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-85"
+                  >
+                    {sending && (
+                      <div
+                        className="absolute inset-y-0 left-0 bg-white/25 transition-all duration-150"
+                        style={{ width: `${Math.max(6, sendProgress)}%` }}
+                      />
+                    )}
+                    <Send className="relative h-4 w-4" />
+                    <span className="relative tabular-nums">
+                      {sending
+                        ? sendStage === 'preparing'
+                          ? isTa
+                            ? 'ஃபைல் தயாராகிறது...'
+                            : 'Preparing files...'
+                          : isTa
+                          ? `அனுப்புகிறது ${sendProgress}%`
+                          : `Sending ${sendProgress}%`
+                        : selectedFiles.length > 0
+                        ? `${t.customerSendBtn} (${selectedFiles.length})`
+                        : t.customerSendBtn}
                     </span>
                   </button>
-                ) : (
-                  <a
-                    href={waShareUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+                  {sending && (
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-blue-600 via-indigo-500 to-teal-500 transition-all duration-150"
+                        style={{ width: `${Math.max(6, sendProgress)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Direct "Send to WhatsApp" Button (number pre-configured from Shop Panel) */}
+                {waShareUrl && (
+                  <button
+                    type="button"
+                    onClick={handleDirectWhatsApp}
+                    className="btn-3d btn-3d-whatsapp flex w-full min-h-[48px] items-center justify-center gap-2.5 rounded-xl px-4 py-3 text-sm font-bold"
                   >
-                    <MessageCircle className="h-4 w-4 shrink-0 text-emerald-700" />
-                    <span>
-                      {t.customerWhatsappFallbackBtn} (+{cleanWaPhone})
-                    </span>
-                  </a>
+                    <MessageCircle className="h-4.5 w-4.5 shrink-0" />
+                    <span>Send to WhatsApp</span>
+                  </button>
                 )}
+
+                <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-snug text-slate-500">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span>{t.customerPrivacyNote}</span>
+                </div>
               </div>
             )}
-
-            <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-snug text-slate-500">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              <span>{t.customerPrivacyNote}</span>
-            </div>
           </form>
         )}
 

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
-import { buildCustomerSendUrl } from '../utils/deskTransfer';
+import { buildCustomerSendUrl, normalizeWhatsappNumber } from '../utils/deskTransfer';
 
 interface ShopQrModalProps {
   deskCode: string;
@@ -297,29 +297,39 @@ export const ShopQrModal: React.FC<ShopQrModalProps> = ({
             </div>
 
             {onSaveShopPhone && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-1.5">
-                <label className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-950">
-                  <MessageCircle className="h-3.5 w-3.5 text-emerald-700" />
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                  <MessageCircle className="h-4 w-4 text-emerald-700" />
                   <span>{t.deskWhatsappFallbackLabel}</span>
                 </label>
                 <div className="flex items-center gap-2">
                   <input
                     type="tel"
+                    inputMode="tel"
                     value={phoneInput}
                     onChange={(e) => setPhoneInput(e.target.value)}
                     placeholder="9876543210"
-                    className="flex-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 font-mono-tabular text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    className="flex-1 rounded-lg border border-emerald-300 bg-white px-3 py-2 font-mono-tabular text-xs font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
                   <button
                     type="button"
                     disabled={savingPhone || phoneInput.trim() === shopPhone.trim()}
                     onClick={() => void handleSavePhone()}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:bg-slate-300 whitespace-nowrap"
+                    className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:bg-slate-300 whitespace-nowrap"
                   >
-                    {phoneSaved ? t.adminCopiedBtn : savingPhone ? '...' : t.savePrinterBtn}
+                    {phoneSaved ? '✓ OK' : savingPhone ? '...' : 'OK / Save'}
                   </button>
                 </div>
-                <p className="text-[10px] text-emerald-800">{t.deskWhatsappFallbackHint}</p>
+                {normalizeWhatsappNumber(shopPhone) ? (
+                  <p className="flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
+                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    <span>
+                      Send to WhatsApp → +{normalizeWhatsappNumber(shopPhone)}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-emerald-800">{t.deskWhatsappFallbackHint}</p>
+                )}
               </div>
             )}
 

@@ -1,3 +1,4 @@
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
@@ -310,7 +311,7 @@ function createMainWindow() {
           printprepView.webContents.send('printprep:incoming-file', {
             name: baseName,
             mimeType: inferMimeType(savePath, item.getMimeType()),
-            bytes: new Uint8Array(buffer),
+            bytesBase64: buffer.toString('base64'),
             lastModified: Date.now(),
             source: 'WhatsApp Desktop',
           });
@@ -400,13 +401,166 @@ ipcMain.handle('printprep:set-split-ratio', (_event, ratio) => {
   return splitRatio;
 });
 
+const NETWORK_PORT_RE = /^(IP_|WSD|\\\\|http|tcp|socket|lpr)|\b\d{1,3}(?:\.\d{1,3}){3}\b/i;
+const VIRTUAL_PRINTER_RE = /(microsoft print to pdf|microsoft xps|onenote|fax|send to onenote|pdf24|foxit pdf|adobe pdf|cutepdf)/i;
+
+function isNetworkPrinterMeta({ name, portName, description, shared, type }) {
+  const hay = `${name || ''} ${portName || ''} ${description || ''}`;
+  if (shared === true) return true;
+  if (typeof type === 'string' && /connection/i.test(type)) return true;
+  if (typeof name === 'string' && name.startsWith('\\\\')) return true;
+  return NETWORK_PORT_RE.test(hay);
+}
+
+function queryWindowsSpoolerPrinters() {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  const psScript = [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    '$def = (Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1 -ExpandProperty Name)',
+    '$list = @(Get-Printer | ForEach-Object {',
+    '  [PSCustomObject]@{',
+    '    name = [string]$_.Name',
+    '    driverName = [string]$_.DriverName',
+    '    portName = [string]$_.PortName',
+    '    shared = [bool]$_.Shared',
+    '    type = [string]$_.Type',
+    '    status = [string]$_.PrinterStatus',
+    '    isDefault = ($_.Name -eq $def)',
+    '  }',
+    '})',
+    '$list | ConvertTo-Json -Compress -Depth 3',
+  ].join('; ');
+
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      { timeout: 6000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve([]);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(String(stdout).trim());
+          resolve(Array.isArray(parsed) ? parsed : parsed ? [parsed] : []);
+        } catch {
+          resolve([]);
+        }
+      }
+    );
+  });
+}
+
+function sortPrinterEntries(list) {
+  return list.sort((a, b) => {
+    if (Boolean(a.isDefault) !== Boolean(b.isDefault)) return a.isDefault ? -1 : 1;
+    const aVirt = VIRTUAL_PRINTER_RE.test(a.name || '');
+    const bVirt = VIRTUAL_PRINTER_RE.test(b.name || '');
+    if (aVirt !== bVirt) return aVirt ? 1 : -1;
+    if (Boolean(a.isNetwork) !== Boolean(b.isNetwork)) return a.isNetwork ? -1 : 1;
+    return String(a.displayName || a.name).localeCompare(String(b.displayName || b.name));
+  });
+}
+
+async function listAllWindowsPrinters() {
+  const electronPromise =
+    printprepView && !printprepView.webContents.isDestroyed()
+      ? printprepView.webContents.getPrintersAsync().catch(() => [])
+      : Promise.resolve([]);
+  const [electronList, spoolerList] = await Promise.all([
+    electronPromise,
+    queryWindowsSpoolerPrinters(),
+  ]);
+
+  const byKey = new Map();
+
+  for (const ep of electronList) {
+    if (!ep || !ep.name) continue;
+    const key = String(ep.name).trim().toLowerCase();
+    const portHint =
+      (ep.options && (ep.options['device-uri'] || ep.options['printer-uri-supported'])) || '';
+    byKey.set(key, {
+      name: String(ep.name),
+      displayName: String(ep.displayName || ep.name),
+      description: String(ep.description || ''),
+      portName: String(portHint),
+      driverName: '',
+      isDefault: Boolean(ep.isDefault),
+      isNetwork: isNetworkPrinterMeta({
+        name: ep.name,
+        portName: portHint,
+        description: ep.description,
+      }),
+      status: String(ep.status ?? ''),
+    });
+  }
+
+  for (const sp of spoolerList) {
+    if (!sp || !sp.name) continue;
+    const key = String(sp.name).trim().toLowerCase();
+    const existing = byKey.get(key);
+    const networkFlag = isNetworkPrinterMeta({
+      name: sp.name,
+      portName: sp.portName,
+      description: existing?.description || sp.driverName,
+      shared: sp.shared,
+      type: sp.type,
+    });
+    byKey.set(key, {
+      name: existing?.name || String(sp.name),
+      displayName: existing?.displayName || String(sp.name),
+      description: existing?.description || String(sp.driverName || ''),
+      portName: String(sp.portName || existing?.portName || ''),
+      driverName: String(sp.driverName || existing?.driverName || ''),
+      isDefault: Boolean(existing?.isDefault || sp.isDefault),
+      isNetwork: Boolean(existing?.isNetwork || networkFlag),
+      status: String(sp.status || existing?.status || ''),
+    });
+  }
+
+  return sortPrinterEntries(Array.from(byKey.values()));
+}
+
 ipcMain.handle('printprep:list-printers', async () => {
-  if (!printprepView || printprepView.webContents.isDestroyed()) return [];
   try {
-    return await printprepView.webContents.getPrintersAsync();
+    return await listAllWindowsPrinters();
   } catch {
     return [];
   }
+});
+
+ipcMain.handle('printprep:print-to-device', (_event, opts = {}) => {
+  if (!printprepView || printprepView.webContents.isDestroyed()) {
+    return Promise.resolve({ ok: false, error: 'WINDOW_NOT_READY' });
+  }
+  const deviceName = typeof opts.deviceName === 'string' ? opts.deviceName.trim() : '';
+  const silent = Boolean(opts.silent && deviceName);
+  const color = typeof opts.color === 'boolean' ? opts.color : true;
+
+  const printOptions = {
+    silent,
+    printBackground: true,
+    color,
+    margins: { marginType: 'none' },
+  };
+  if (deviceName) {
+    printOptions.deviceName = deviceName;
+  }
+
+  return new Promise((resolve) => {
+    try {
+      printprepView.webContents.print(printOptions, (success, failureReason) => {
+        if (success) {
+          resolve({ ok: true });
+        } else {
+          resolve({ ok: false, error: failureReason || 'PRINT_CANCELLED' });
+        }
+      });
+    } catch (err) {
+      resolve({ ok: false, error: err && err.message ? err.message : 'PRINT_FAILED' });
+    }
+  });
 });
 
 ipcMain.handle('printprep:get-downloads-path', () => getDownloadsDir());

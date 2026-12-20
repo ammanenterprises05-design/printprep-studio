@@ -1,7 +1,8 @@
 export interface DesktopIncomingFile {
   name: string;
   mimeType: string;
-  bytes: Uint8Array | ArrayBuffer;
+  bytes?: Uint8Array | ArrayBuffer;
+  bytesBase64?: string;
   lastModified?: number;
   source?: string;
 }
@@ -10,7 +11,17 @@ export interface DesktopPrinterInfo {
   name: string;
   displayName?: string;
   description?: string;
+  portName?: string;
+  driverName?: string;
   isDefault?: boolean;
+  isNetwork?: boolean;
+  status?: string;
+}
+
+export interface DesktopPrintOptions {
+  deviceName?: string;
+  silent?: boolean;
+  color?: boolean;
 }
 
 export interface PrintPrepDesktopBridge {
@@ -22,6 +33,9 @@ export interface PrintPrepDesktopBridge {
   setSplitRatio: (ratio: number) => Promise<number>;
   onWhatsAppVisibilityChange: (callback: (visible: boolean) => void) => () => void;
   listPrinters: () => Promise<DesktopPrinterInfo[]>;
+  printToDevice?: (
+    options: DesktopPrintOptions
+  ) => Promise<{ ok: boolean; error?: string }>;
   getDownloadsPath: () => Promise<string>;
   getAppUrl?: () => Promise<string>;
   saveAndLoadAppUrl?: (url: string) => Promise<string | null>;

@@ -108,7 +108,7 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
             <button
               type="button"
               onClick={onClearAll}
-              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              className="btn-3d btn-3d-white inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-rose-600"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>{t.clearInboxBtn}</span>
@@ -117,7 +117,7 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
           <button
             type="button"
             onClick={onOpenQrModal}
-            className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+            className="btn-3d btn-3d-violet inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold"
           >
             <QrCode className="h-3.5 w-3.5" />
             <span>{t.deskQrBtn}</span>
@@ -161,7 +161,7 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
             return (
               <div
                 key={job.jobId}
-                className="flex flex-col justify-between gap-2.5 rounded-xl border border-blue-200/90 bg-gradient-to-br from-blue-50/55 via-white to-emerald-50/35 p-3 shadow-2xs"
+                className="card-3d flex flex-col justify-between gap-2.5 rounded-2xl border-blue-200 border-b-blue-500 bg-gradient-to-br from-blue-50/75 via-white to-teal-50/55 p-3.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -171,7 +171,7 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                       </span>
                       <span
                         title={estimatedBill.summary}
-                        className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 font-mono-tabular text-[11px] font-bold text-emerald-800"
+                        className="inline-flex items-center gap-0.5 rounded-md bg-teal-100 px-1.5 py-0.5 font-mono-tabular text-xs font-bold text-teal-800"
                       >
                         <IndianRupee className="h-3 w-3" />
                         {estimatedBill.amountInr}
@@ -215,12 +215,12 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                   {job.files.map((f) => f.name).join(', ')}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isLoading}
                     onClick={() => onDirectPrintJob(job)}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs shadow-emerald-600/20 transition-colors hover:bg-emerald-700 disabled:bg-slate-300 whitespace-nowrap"
+                    className="btn-3d btn-3d-emerald flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold disabled:opacity-50 whitespace-nowrap"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     <span>
@@ -232,24 +232,24 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                     type="button"
                     disabled={isLoading}
                     onClick={() => onLoadJob(job)}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs shadow-blue-700/20 transition-colors hover:bg-blue-800 disabled:bg-slate-300 whitespace-nowrap"
+                    className="btn-3d btn-3d-blue flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold disabled:opacity-50 whitespace-nowrap"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>{t.openAllBtn}</span>
                   </button>
                 </div>
 
-                {/* Quick single-tab overrides in requested order: ID -> Passport -> PDF -> Excel -> Photos */}
-                <div className="flex flex-wrap items-center gap-1">
+                {/* Colorful 3D quick-route buttons */}
+                <div className="flex flex-wrap items-center gap-1.5">
                   {hasImagesOrPdf && (
                     <button
                       type="button"
                       disabled={isLoading}
                       onClick={() => onLoadJob(job, 'idcard')}
-                      className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      className={`btn-3d inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
                         suggested === 'idcard'
-                          ? 'border-blue-300 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'btn-3d-blue'
+                          : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
                       }`}
                       title={t.navIdCard}
                     >
@@ -263,7 +263,11 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                       type="button"
                       disabled={isLoading}
                       onClick={() => onLoadJob(job, 'passport')}
-                      className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      className={`btn-3d inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
+                        suggested === 'passport'
+                          ? 'btn-3d-violet'
+                          : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                      }`}
                       title={t.navPassport}
                     >
                       <Camera className="h-3 w-3" />
@@ -276,10 +280,10 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                       type="button"
                       disabled={isLoading}
                       onClick={() => onLoadJob(job, 'pdf')}
-                      className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      className={`btn-3d inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
                         suggested === 'pdf'
-                          ? 'border-blue-300 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'btn-3d-rose'
+                          : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
                       }`}
                       title={t.navPdf}
                     >
@@ -293,10 +297,10 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                       type="button"
                       disabled={isLoading}
                       onClick={() => onLoadJob(job, 'excel')}
-                      className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      className={`btn-3d inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
                         suggested === 'excel'
-                          ? 'border-blue-300 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'btn-3d-emerald'
+                          : 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100'
                       }`}
                       title={t.navExcel}
                     >
@@ -310,10 +314,10 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                       type="button"
                       disabled={isLoading}
                       onClick={() => onLoadJob(job, 'photos')}
-                      className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      className={`btn-3d inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
                         suggested === 'photos'
-                          ? 'border-blue-300 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'btn-3d-amber'
+                          : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
                       }`}
                       title={t.navPhotos}
                     >

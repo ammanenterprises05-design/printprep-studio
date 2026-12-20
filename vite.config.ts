@@ -79,9 +79,9 @@ export default defineConfig(() => {
         workbox: {
           importScripts: ['/share-target-sw.js'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws\//, /^\/share-target/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/ws\//, /^\/assets\//, /^\/share-target/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -114,7 +114,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'classic',
         },
       }),

@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Crop,
+  Images,
   RotateCw,
   Sparkles,
   Trash2,
@@ -36,6 +37,7 @@ interface IdCardStudioProps {
   onChangeFront: (side: IdCardSide | null) => void;
   onChangeBack: (side: IdCardSide | null) => void;
   onChangeSettings: (settings: IdCardSettings) => void;
+  onMoveToPhotos?: () => void;
 }
 
 export const IdCardStudio: React.FC<IdCardStudioProps> = ({
@@ -46,6 +48,7 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
   onChangeFront,
   onChangeBack,
   onChangeSettings,
+  onMoveToPhotos,
 }) => {
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
@@ -397,6 +400,18 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
           <p className="mt-1 text-sm text-slate-600">{t.idSubtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {(front || back) && onMoveToPhotos && (
+            <button
+              type="button"
+              onClick={onMoveToPhotos}
+              className="btn-3d btn-3d-amber flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+            >
+              <Images className="h-3.5 w-3.5" />
+              <span>
+                {t.moveToPhotosBtn} ({front && back ? 2 : 1})
+              </span>
+            </button>
+          )}
           {(front || back) && (
             <button
               type="button"
@@ -462,17 +477,17 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           {/* Card Size Presets */}
           <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+            <label className="mb-1.5 block text-xs font-bold text-slate-700">
               {t.cardSizeLabel}
             </label>
             <div className="flex flex-col gap-1.5">
               {(
                 [
-                  ['standard', t.sizeStandard, 100],
-                  ['large', t.sizeLarge, 140],
-                  ['max', t.sizeMax, 190],
+                  ['standard', t.sizeStandard, 100, 'btn-3d-blue', 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80'],
+                  ['large', t.sizeLarge, 140, 'btn-3d-emerald', 'border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100/80'],
+                  ['max', t.sizeMax, 190, 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80'],
                 ] as const
-              ).map(([val, lbl, pct]) => (
+              ).map(([val, lbl, pct, active3d, idleStyle]) => (
                 <button
                   key={val}
                   type="button"
@@ -483,10 +498,8 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
                       scalePct: pct,
                     })
                   }
-                  className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
-                    settings.sizePreset === val
-                      ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  className={`btn-3d rounded-xl px-3 py-2 text-left text-xs font-bold ${
+                    settings.sizePreset === val ? active3d : idleStyle
                   }`}
                 >
                   {lbl}
@@ -503,20 +516,18 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
             <div className="flex flex-col gap-1.5">
               {(
                 [
-                  ['vertical', t.arrangeVertical],
-                  ['horizontal', t.arrangeHorizontal],
+                  ['vertical', t.arrangeVertical, 'btn-3d-blue', 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80'],
+                  ['horizontal', t.arrangeHorizontal, 'btn-3d-sky', 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100/80'],
                 ] as const
-              ).map(([val, lbl]) => (
+              ).map(([val, lbl, active3d, idleStyle]) => (
                 <button
                   key={val}
                   type="button"
                   onClick={() =>
                     onChangeSettings({ ...settings, layoutPreset: val })
                   }
-                  className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
-                    settings.layoutPreset === val
-                      ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  className={`btn-3d rounded-xl px-3 py-2 text-left text-xs font-bold ${
+                    settings.layoutPreset === val ? active3d : idleStyle
                   }`}
                 >
                   {lbl}

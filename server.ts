@@ -11,7 +11,7 @@ interface RelayFile {
   mimeType: string;
   size: number;
   pageCount?: number;
-  dataBase64: string;
+  dataBuffer: Buffer;
 }
 
 interface RelayJob {
@@ -141,6 +141,10 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '40mb' }));
+  app.use(
+    '/api/transfer/:deskCode/bin',
+    express.raw({ type: 'application/octet-stream', limit: '30mb' })
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -150,7 +154,189 @@ async function startServer() {
     res.redirect(303, '/?shared=1');
   });
 
-  // Public Customer Upload Endpoint (No PIN, No Login — Name + Files only, strictly in RAM)
+  function sanitizeRelayMeta(
+    rawCustomerName: unknown,
+    rawPrintColor: unknown,
+    rawCopies: unknown
+  ): { customerName: string; printColor: 'color' | 'bw'; copies: number } | null {
+    const customerName = String(rawCustomerName ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 60);
+    if (customerName.length < 1) return null;
+    const printColor: 'color' | 'bw' = rawPrintColor === 'bw' ? 'bw' : 'color';
+    const rawNum = Number(rawCopies);
+    const copies = Number.isFinite(rawNum)
+      ? Math.max(1, Math.min(99, Math.round(rawNum)))
+      : 1;
+    return { customerName, printColor, copies };
+  }
+
+  function enqueueAndBroadcastJob(
+    deskCode: string,
+    customerName: string,
+    printColor: 'color' | 'bw',
+    copies: number,
+    sanitizedFiles: RelayFile[]
+  ) {
+    const now = Date.now();
+    const job: RelayJob = {
+      jobId: `JOB-${now.toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      customerName,
+      printColor,
+      copies,
+      createdAtMs: now,
+      expiresAtMs: now + JOB_TTL_MS,
+      files: sanitizedFiles,
+    };
+
+    const desk = getOrCreateDesk(deskCode);
+    desk.jobs.unshift(job);
+    if (desk.jobs.length > MAX_JOBS_PER_DESK) {
+      const dropped = desk.jobs.splice(MAX_JOBS_PER_DESK);
+      for (const oldJob of dropped) {
+        broadcastToDesk(deskCode, { type: 'job_removed', jobId: oldJob.jobId });
+      }
+    }
+
+    const meta = toJobMeta(job);
+    broadcastToDesk(deskCode, { type: 'job_added', job: meta });
+    return {
+      ok: true,
+      jobId: job.jobId,
+      deskOnline: desk.clients.size > 0,
+      expiresAtMs: job.expiresAtMs,
+    };
+  }
+
+  // Fast Binary Customer Upload Endpoint (0% Base64 bloat, zero regex CPU stall)
+  app.post('/api/transfer/:deskCode/bin', (req, res) => {
+    const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
+    if (!DESK_CODE_REGEX.test(deskCode)) {
+      res.status(400).json({ error: 'INVALID_DESK_CODE' });
+      return;
+    }
+
+    const payload = req.body;
+    if (!Buffer.isBuffer(payload) || payload.byteLength < 6) {
+      res.status(400).json({ error: 'INVALID_PAYLOAD' });
+      return;
+    }
+
+    const headerLen = payload.readUInt32BE(0);
+    if (headerLen <= 0 || headerLen > 65536 || 4 + headerLen > payload.byteLength) {
+      res.status(400).json({ error: 'INVALID_HEADER' });
+      return;
+    }
+
+    let header: {
+      customerName?: unknown;
+      printColor?: unknown;
+      copies?: unknown;
+      files?: unknown;
+    };
+    try {
+      header = JSON.parse(payload.subarray(4, 4 + headerLen).toString('utf8'));
+    } catch {
+      res.status(400).json({ error: 'INVALID_HEADER_JSON' });
+      return;
+    }
+
+    const meta = sanitizeRelayMeta(header.customerName, header.printColor, header.copies);
+    if (!meta) {
+      res.status(400).json({ error: 'CUSTOMER_NAME_REQUIRED' });
+      return;
+    }
+
+    if (
+      !Array.isArray(header.files) ||
+      header.files.length === 0 ||
+      header.files.length > MAX_FILES_PER_JOB
+    ) {
+      res.status(400).json({ error: 'INVALID_FILES_COUNT' });
+      return;
+    }
+
+    let offset = 4 + headerLen;
+    let totalRawBytes = 0;
+    const sanitizedFiles: RelayFile[] = [];
+
+    for (let i = 0; i < header.files.length; i++) {
+      const f = header.files[i] as Record<string, unknown> | null;
+      if (!f || typeof f !== 'object') {
+        res.status(400).json({ error: 'INVALID_FILE_ITEM' });
+        return;
+      }
+      const name = String(f.name ?? `file_${i + 1}`)
+        .replace(/[^a-zA-Z0-9._\-\s()]/g, '_')
+        .trim()
+        .slice(0, 120);
+      const mimeType = String(f.mimeType ?? 'application/octet-stream')
+        .toLowerCase()
+        .split(';')[0]
+        .trim()
+        .slice(0, 100);
+      const size = Number(f.size);
+
+      if (!name || !Number.isInteger(size) || size <= 0 || size > MAX_JOB_RAW_BYTES) {
+        res.status(400).json({ error: 'INVALID_FILE_SIZE' });
+        return;
+      }
+
+      const mimeAllowed = ALLOWED_MIME_PREFIXES.includes(mimeType);
+      const extAllowed = ALLOWED_EXT_REGEX.test(name);
+      if (!mimeAllowed && !extAllowed) {
+        res.status(400).json({ error: 'UNSUPPORTED_FILE_TYPE' });
+        return;
+      }
+
+      totalRawBytes += size;
+      if (totalRawBytes > MAX_JOB_RAW_BYTES) {
+        res.status(413).json({ error: 'TOTAL_PAYLOAD_TOO_LARGE' });
+        return;
+      }
+
+      if (offset + size > payload.byteLength) {
+        res.status(400).json({ error: 'TRUNCATED_BINARY_PAYLOAD' });
+        return;
+      }
+
+      const dataBuffer = payload.subarray(offset, offset + size);
+      offset += size;
+
+      const rawPageCount = Number(f.pageCount);
+      const pageCount =
+        Number.isFinite(rawPageCount) && rawPageCount >= 1
+          ? Math.min(500, Math.round(rawPageCount))
+          : undefined;
+
+      sanitizedFiles.push({
+        id: `F-${i + 1}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        name,
+        mimeType,
+        size,
+        ...(pageCount ? { pageCount } : {}),
+        dataBuffer,
+      });
+    }
+
+    if (offset !== payload.byteLength) {
+      res.status(400).json({ error: 'TRAILING_BINARY_BYTES' });
+      return;
+    }
+
+    res.status(201).json(
+      enqueueAndBroadcastJob(
+        deskCode,
+        meta.customerName,
+        meta.printColor,
+        meta.copies,
+        sanitizedFiles
+      )
+    );
+  });
+
+  // Public Customer Upload Endpoint (JSON Base64 fallback for legacy clients, stored as Buffer)
   app.post('/api/transfer/:deskCode', (req, res) => {
     const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
     if (!DESK_CODE_REGEX.test(deskCode)) {
@@ -170,21 +356,11 @@ async function startServer() {
       return;
     }
 
-    const customerName = String(body.customerName ?? '')
-      .replace(/[\r\n\t]+/g, ' ')
-      .trim()
-      .slice(0, 60);
-
-    if (customerName.length < 1) {
+    const meta = sanitizeRelayMeta(body.customerName, body.printColor, body.copies);
+    if (!meta) {
       res.status(400).json({ error: 'CUSTOMER_NAME_REQUIRED' });
       return;
     }
-
-    const printColor: 'color' | 'bw' = body.printColor === 'bw' ? 'bw' : 'color';
-    const rawCopies = Number(body.copies);
-    const copies = Number.isFinite(rawCopies)
-      ? Math.max(1, Math.min(99, Math.round(rawCopies)))
-      : 1;
 
     if (!Array.isArray(body.files) || body.files.length === 0 || body.files.length > MAX_FILES_PER_JOB) {
       res.status(400).json({ error: 'INVALID_FILES_COUNT' });
@@ -223,18 +399,19 @@ async function startServer() {
         return;
       }
 
-      if (!/^[A-Za-z0-9+/=]+$/.test(dataBase64)) {
-        res.status(400).json({ error: 'INVALID_BASE64' });
-        return;
-      }
-
       const approxBytes = Math.floor((dataBase64.length * 3) / 4);
       if (approxBytes <= 0 || approxBytes > MAX_JOB_RAW_BYTES) {
         res.status(413).json({ error: 'FILE_TOO_LARGE' });
         return;
       }
 
-      totalRawBytes += approxBytes;
+      const dataBuffer = Buffer.from(dataBase64, 'base64');
+      if (dataBuffer.byteLength === 0 || dataBuffer.byteLength > MAX_JOB_RAW_BYTES) {
+        res.status(400).json({ error: 'INVALID_BASE64' });
+        return;
+      }
+
+      totalRawBytes += dataBuffer.byteLength;
       if (totalRawBytes > MAX_JOB_RAW_BYTES) {
         res.status(413).json({ error: 'TOTAL_PAYLOAD_TOO_LARGE' });
         return;
@@ -250,41 +427,21 @@ async function startServer() {
         id: `F-${i + 1}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         name,
         mimeType,
-        size: approxBytes,
+        size: dataBuffer.byteLength,
         ...(pageCount ? { pageCount } : {}),
-        dataBase64,
+        dataBuffer,
       });
     }
 
-    const now = Date.now();
-    const job: RelayJob = {
-      jobId: `JOB-${now.toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
-      customerName,
-      printColor,
-      copies,
-      createdAtMs: now,
-      expiresAtMs: now + JOB_TTL_MS,
-      files: sanitizedFiles,
-    };
-
-    const desk = getOrCreateDesk(deskCode);
-    desk.jobs.unshift(job);
-    if (desk.jobs.length > MAX_JOBS_PER_DESK) {
-      const dropped = desk.jobs.splice(MAX_JOBS_PER_DESK);
-      for (const oldJob of dropped) {
-        broadcastToDesk(deskCode, { type: 'job_removed', jobId: oldJob.jobId });
-      }
-    }
-
-    const meta = toJobMeta(job);
-    broadcastToDesk(deskCode, { type: 'job_added', job: meta });
-
-    res.status(201).json({
-      ok: true,
-      jobId: job.jobId,
-      deskOnline: desk.clients.size > 0,
-      expiresAtMs: job.expiresAtMs,
-    });
+    res.status(201).json(
+      enqueueAndBroadcastJob(
+        deskCode,
+        meta.customerName,
+        meta.printColor,
+        meta.copies,
+        sanitizedFiles
+      )
+    );
   });
 
   // Shop PC: list pending job metadata (verified by deskSecret via SHA-256 + timingSafeEqual)
@@ -302,7 +459,53 @@ async function startServer() {
     res.json({ jobs });
   });
 
-  // Shop PC: atomically consume job & immediately wipe files from server RAM
+  // Shop PC: atomically consume job & stream raw binary bytes (no Base64 overhead)
+  app.post('/api/desk/:deskCode/jobs/:jobId/consume-bin', (req, res) => {
+    const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
+    const jobId = String(req.params.jobId || '').trim().toUpperCase();
+    const secret = extractBearerSecret(req.header('authorization'));
+
+    if (!verifyDeskAuth(deskCode, secret)) {
+      res.status(401).json({ error: 'UNAUTHORIZED' });
+      return;
+    }
+    if (!JOB_ID_REGEX.test(jobId)) {
+      res.status(400).json({ error: 'INVALID_JOB_ID' });
+      return;
+    }
+
+    const desk = deskQueues.get(deskCode);
+    if (!desk) {
+      res.status(404).json({ error: 'JOB_NOT_FOUND' });
+      return;
+    }
+
+    const idx = desk.jobs.findIndex((j) => j.jobId === jobId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'JOB_NOT_FOUND' });
+      return;
+    }
+
+    const [job] = desk.jobs.splice(idx, 1);
+    broadcastToDesk(deskCode, { type: 'job_removed', jobId: job.jobId });
+
+    const headerBuf = Buffer.from(JSON.stringify(toJobMeta(job)), 'utf8');
+    const lenBuf = Buffer.allocUnsafe(4);
+    lenBuf.writeUInt32BE(headerBuf.byteLength, 0);
+    const totalLen =
+      4 + headerBuf.byteLength + job.files.reduce((sum, f) => sum + f.dataBuffer.byteLength, 0);
+
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(totalLen));
+    res.write(lenBuf);
+    res.write(headerBuf);
+    for (const f of job.files) {
+      res.write(f.dataBuffer);
+    }
+    res.end();
+  });
+
+  // Shop PC: atomically consume job & immediately wipe files from server RAM (JSON compat)
   app.post('/api/desk/:deskCode/jobs/:jobId/consume', (req, res) => {
     const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
     const jobId = String(req.params.jobId || '').trim().toUpperCase();
@@ -339,7 +542,14 @@ async function startServer() {
         printColor: job.printColor,
         copies: job.copies,
         createdAtMs: job.createdAtMs,
-        files: job.files,
+        files: job.files.map((f) => ({
+          id: f.id,
+          name: f.name,
+          mimeType: f.mimeType,
+          size: f.size,
+          ...(typeof f.pageCount === 'number' ? { pageCount: f.pageCount } : {}),
+          dataBase64: f.dataBuffer.toString('base64'),
+        })),
       },
     });
   });

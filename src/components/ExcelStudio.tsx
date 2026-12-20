@@ -210,21 +210,19 @@ export const ExcelStudio: React.FC<ExcelStudioProps> = ({
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
-                      ['auto', t.orientAuto],
-                      ['portrait', t.orientPortrait],
-                      ['landscape', t.orientLandscape],
-                    ] as [ExcelOrientation, string][]
-                  ).map(([val, lbl]) => (
+                      ['auto', t.orientAuto, 'btn-3d-emerald', 'border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100/80'],
+                      ['portrait', t.orientPortrait, 'btn-3d-blue', 'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100/80'],
+                      ['landscape', t.orientLandscape, 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80'],
+                    ] as [ExcelOrientation, string, string, string][]
+                  ).map(([val, lbl, active3d, idleStyle]) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() =>
                         onChangeSettings({ ...settings, orientation: val })
                       }
-                      className={`rounded-lg border px-2 py-2 text-xs font-medium transition-colors truncate ${
-                        settings.orientation === val
-                          ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-2xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      className={`btn-3d rounded-xl px-2 py-2 text-xs font-bold truncate ${
+                        settings.orientation === val ? active3d : idleStyle
                       }`}
                     >
                       {lbl}
@@ -243,7 +241,7 @@ export const ExcelStudio: React.FC<ExcelStudioProps> = ({
                 <input
                   type="range"
                   min={0.75}
-                  max={1.2}
+                  max={2.0}
                   step={0.05}
                   value={settings.fontScale}
                   onChange={(e) =>
@@ -286,6 +284,21 @@ export const ExcelStudio: React.FC<ExcelStudioProps> = ({
                   className="h-4 w-4 rounded accent-blue-700"
                 />
                 <span>{t.fitEntireSheetLabel}</span>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={settings.fillFullPage !== false}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...settings,
+                      fillFullPage: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 rounded accent-blue-700"
+                />
+                <span>{t.fillFullPageLabel}</span>
               </label>
 
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">

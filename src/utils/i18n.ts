@@ -88,6 +88,7 @@ export interface Translations {
   orientLandscape: string;
   fitColumnsLabel: string;
   fitEntireSheetLabel: string;
+  fillFullPageLabel: string;
   repeatHeaderLabel: string;
   gridlinesLabel: string;
   fontScaleLabel: string;
@@ -165,6 +166,14 @@ export interface Translations {
   openSystemPrintBtn: string;
   downloadPrintPdfBtn: string;
   printerSystemHint: string;
+  refreshPrintersBtn: string;
+  loadingPrintersLabel: string;
+  windowsPrintersFoundLabel: string;
+  networkPrinterBadge: string;
+  localPrinterBadge: string;
+  defaultPrinterBadge: string;
+  directSilentPrintLabel: string;
+  v11PrinterFallbackHint: string;
   autoClearAfterPrintLabel: string;
   privacyOneTimeNote: string;
   // Guide Modal
@@ -340,6 +349,8 @@ export interface Translations {
   printedBadge: string;
   clearSectionOnlyLabel: string;
   moveToIdCardBtn: string;
+  moveToPhotosBtn: string;
+  mergeIdCardIntoPhotosBtn: string;
   // Shop Rates, Customer Bill & Earnings Reports
   ratesEarningsBtn: string;
   todayEarningsLabel: string;
@@ -484,6 +495,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     orientLandscape: 'பக்கவாட்டு (Landscape)',
     fitColumnsLabel: 'அனைத்து Columns ஒரே A4 அகலத்தில் பொருத்து',
     fitEntireSheetLabel: 'முழு ஷீட்டையும் ஒரே A4 பக்கத்தில் பொருத்து',
+    fillFullPageLabel: 'சிறிய ஷீட்டை முழு A4 பக்கத்திற்கு பெரிதாக்கு (Auto-Fill)',
     repeatHeaderLabel: 'ஒவ்வொரு பக்கத்திலும் தலைப்பு வரி (Header) காட்டு',
     gridlinesLabel: 'அட்டவணைக் கோடுகள் (Gridlines)',
     fontScaleLabel: 'எழுத்து அளவு (Text Scale)',
@@ -558,6 +570,14 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     openSystemPrintBtn: 'பிரிண்டர் பட்டியலைத் திறந்து பிரிண்ட் செய்',
     downloadPrintPdfBtn: 'இதே செட்டிங்ஸில் PDF பதிவிறக்கு',
     printerSystemHint: 'Chrome-ல் பிரிண்ட் விண்டோ திறந்ததும் "Destination → See more..." அழுத்தினால் (அல்லது கீழே உள்ள "Print using system dialog / Ctrl + Shift + P" அழுத்தினால்) கணினியில் இணைக்கப்பட்ட எல்லா USB, Wi-Fi மற்றும் நெட்வொர்க் பிரிண்டர்களும் தெரியும்.',
+    refreshPrintersBtn: 'புதுப்பி',
+    loadingPrintersLabel: 'கணினி & நெட்வொர்க் பிரிண்டர்களைத் தேடுகிறது...',
+    windowsPrintersFoundLabel: 'Windows பிரிண்டர்கள் (USB + Network/Wi-Fi)',
+    networkPrinterBadge: 'Network / Wi-Fi',
+    localPrinterBadge: 'USB / Local',
+    defaultPrinterBadge: 'Default',
+    directSilentPrintLabel: 'நேரடியாக பிரிண்ட் செய் (Windows பாப்-அப் இல்லாமல்)',
+    v11PrinterFallbackHint: 'பழைய .exe பதிப்பில் உள்ளதால் பிரிண்ட் அழுத்தியதும் Windows விண்டோவில் தேர்ந்தெடுத்த நெட்வொர்க் பிரிண்டரைத் தேர்வு செய்யவும். புதிய .exe v1.2.0 போட்டால் நேரடியாக பிரிண்ட் ஆகும்.',
     autoClearAfterPrintLabel: 'பிரிண்ட் முடிந்தவுடன் அப்லோட் செய்த கோப்புகளைத் தானாக நீக்கு (One-time use)',
     privacyOneTimeNote: 'பாதுகாப்பு: பதிவேற்றும் போட்டோக்கள் & கோப்புகள் சர்வரில் சேமிக்கப்படாது — ஒன்-டைம் பயன்பாடு மட்டுமே.',
     guideTitle: 'பயன்படுத்தும் எளிய வழிமுறைகள் (Customer & Shop Guide)',
@@ -738,6 +758,8 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     printedBadge: 'பிரிண்ட் ஆனது',
     clearSectionOnlyLabel: 'பிரிண்ட் முடிந்ததும் இந்தப் பிரிவு கோப்புகளை மட்டும் நீக்கு (மற்ற பிரிவுகள் பாதுகாப்பாக இருக்கும்)',
     moveToIdCardBtn: 'ஐடி கார்டு (Front + Back)-க்கு மாற்று',
+    moveToPhotosBtn: 'மல்டி போட்டோவுக்கு மாற்று',
+    mergeIdCardIntoPhotosBtn: 'ID கார்டில் உள்ளதையும் சேர்',
     ratesEarningsBtn: 'விலை & வருமானம்',
     todayEarningsLabel: 'இன்றைய வருமானம்',
     monthEarningsLabel: 'மாதாந்திர வருமானம்',
@@ -880,6 +902,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     orientLandscape: 'Landscape',
     fitColumnsLabel: 'Fit all columns onto 1 A4 page width',
     fitEntireSheetLabel: 'Fit entire sheet onto 1 single A4 page',
+    fillFullPageLabel: 'Auto-expand small sheet to fill full A4 page',
     repeatHeaderLabel: 'Repeat header row on every page',
     gridlinesLabel: 'Show table gridlines',
     fontScaleLabel: 'Text Scale',
@@ -954,6 +977,14 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     openSystemPrintBtn: 'Open Printer List & Print',
     downloadPrintPdfBtn: 'Download PDF with These Settings',
     printerSystemHint: 'In Chrome, if you only see "Save as PDF", click "Destination → See more..." or press Ctrl + Shift + P (System Print Dialog) to view every connected USB, Wi-Fi, and Network printer on this PC.',
+    refreshPrintersBtn: 'Refresh',
+    loadingPrintersLabel: 'Scanning USB & Network/Wi-Fi printers...',
+    windowsPrintersFoundLabel: 'Windows Printers (USB + Network/Wi-Fi)',
+    networkPrinterBadge: 'Network / Wi-Fi',
+    localPrinterBadge: 'USB / Local',
+    defaultPrinterBadge: 'Default',
+    directSilentPrintLabel: 'Direct print to selected machine (skip popup)',
+    v11PrinterFallbackHint: 'On older .exe v1.1.0, pick this printer inside the Windows print popup. Update to .exe v1.2.0 for direct 1-click printing.',
     autoClearAfterPrintLabel: 'Auto-clear uploaded files immediately after printing (One-time use)',
     privacyOneTimeNote: 'One-time session only: uploaded photos & files are never saved to any server or storage.',
     guideTitle: 'Quick Customer & Print Shop Guide',
@@ -1134,6 +1165,8 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     printedBadge: 'Printed',
     clearSectionOnlyLabel: 'Auto-clear only this printed section after printing (keeps other allotted sections)',
     moveToIdCardBtn: 'Use as ID Card (Front + Back)',
+    moveToPhotosBtn: 'Move to Multi Photo',
+    mergeIdCardIntoPhotosBtn: 'Add ID Card photos',
     ratesEarningsBtn: 'Rates & Earnings',
     todayEarningsLabel: "Today's Earnings",
     monthEarningsLabel: 'Monthly Earnings',

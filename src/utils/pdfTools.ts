@@ -22,7 +22,10 @@ import type {
 import { applyAutoColorToImageData, loadImageElement } from './imageProcessing';
 import { getPaperDimensionsMm, getPassportPreset } from './passportPresets';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+  typeof window !== 'undefined'
+    ? new URL(pdfjsWorkerUrl, window.location.origin).toString()
+    : pdfjsWorkerUrl;
 
 // 200 DPI base dimensions for A4/A3; 300 DPI for smaller photo lab sheets (4x6, 5x7, 6x8)
 const A4_PX_W = 1654;
@@ -57,6 +60,22 @@ export function getPaperPoints(
   };
 }
 
+function hasPdfHeader(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.byteLength - 4, 1024);
+  for (let i = 0; i <= limit; i += 1) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizePdfError(err: unknown): Error {
   const msg = err instanceof Error ? err.message : String(err || '');
   const lower = msg.toLowerCase();
@@ -74,58 +93,68 @@ function normalizePdfError(err: unknown): Error {
   return err instanceof Error ? err : new Error(msg || 'PDF_RENDER_FAILED');
 }
 
+function assertValidPdfBytes(pdfBytes: Uint8Array): Uint8Array {
+  if (!pdfBytes || pdfBytes.byteLength === 0) {
+    throw new Error('PDF_EMPTY_FILE');
+  }
+  if (!hasPdfHeader(pdfBytes)) {
+    throw new Error('PDF_INVALID_OR_CORRUPT');
+  }
+  // Clone bytes so pdfjs worker transfer doesn't detach the caller's Uint8Array
+  return pdfBytes.slice();
+}
+
 async function renderPdfPageToWhiteCanvas(
-  pdf: pdfjsLib.PDFDocumentProxy,
-  pageNumber: number,
+  page: pdfjsLib.PDFPageProxy,
   targetScale: number,
   rotation?: number
 ): Promise<{ canvas: HTMLCanvasElement; widthPt: number; heightPt: number }> {
-  const page = await pdf.getPage(pageNumber);
-  try {
-    const vp1 = page.getViewport({
-      scale: 1,
-      ...(rotation !== undefined ? { rotation } : {}),
-    });
-    const vp = page.getViewport({
-      scale: targetScale,
-      ...(rotation !== undefined ? { rotation } : {}),
-    });
+  const vp1 = page.getViewport({
+    scale: 1,
+    ...(rotation !== undefined ? { rotation } : {}),
+  });
+  const vp = page.getViewport({
+    scale: targetScale,
+    ...(rotation !== undefined ? { rotation } : {}),
+  });
 
-    const w = Math.max(1, Math.round(vp.width));
-    const h = Math.max(1, Math.round(vp.height));
+  const w = Math.max(1, Math.round(vp.width));
+  const h = Math.max(1, Math.round(vp.height));
 
-    // Render with pdfjs v6 preferred { canvas, viewport } without canvasContext, then composite onto white
-    const rawCanvas = document.createElement('canvas');
-    rawCanvas.width = w;
-    rawCanvas.height = h;
-    await page.render({ canvas: rawCanvas, viewport: vp }).promise;
-
-    const whiteCanvas = document.createElement('canvas');
-    whiteCanvas.width = w;
-    whiteCanvas.height = h;
-    const wCtx = whiteCanvas.getContext('2d')!;
-    wCtx.fillStyle = '#ffffff';
-    wCtx.fillRect(0, 0, w, h);
-    wCtx.drawImage(rawCanvas, 0, 0);
-
-    return {
-      canvas: whiteCanvas,
-      widthPt: vp1.width,
-      heightPt: vp1.height,
-    };
-  } finally {
-    page.cleanup();
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = w;
+  rawCanvas.height = h;
+  const rawCtx = rawCanvas.getContext('2d');
+  if (!rawCtx) {
+    throw new Error('CANVAS_CONTEXT_FAILED');
   }
+  rawCtx.fillStyle = '#ffffff';
+  rawCtx.fillRect(0, 0, w, h);
+
+  await page.render({ canvasContext: rawCtx, viewport: vp }).promise;
+
+  const whiteCanvas = document.createElement('canvas');
+  whiteCanvas.width = w;
+  whiteCanvas.height = h;
+  const wCtx = whiteCanvas.getContext('2d');
+  if (!wCtx) {
+    throw new Error('CANVAS_CONTEXT_FAILED');
+  }
+  wCtx.fillStyle = '#ffffff';
+  wCtx.fillRect(0, 0, w, h);
+  wCtx.drawImage(rawCanvas, 0, 0);
+
+  return {
+    canvas: whiteCanvas,
+    widthPt: vp1.width,
+    heightPt: vp1.height,
+  };
 }
 
 export async function loadPdfThumbnails(
   pdfBytes: Uint8Array
 ): Promise<PdfPageThumb[]> {
-  if (!pdfBytes || pdfBytes.byteLength === 0) {
-    throw new Error('PDF_INVALID_OR_CORRUPT');
-  }
-  // Clone bytes so pdfjs worker transfer doesn't detach the caller's Uint8Array
-  const copy = new Uint8Array(pdfBytes);
+  const copy = assertValidPdfBytes(pdfBytes);
   const loadingTask = pdfjsLib.getDocument({ data: copy });
   let pdf: pdfjsLib.PDFDocumentProxy | null = null;
   try {
@@ -134,19 +163,22 @@ export async function loadPdfThumbnails(
 
     for (let p = 1; p <= pdf.numPages; p++) {
       const page = await pdf.getPage(p);
-      const vp1 = page.getViewport({ scale: 1 });
-      page.cleanup();
-      const thumbScale = Math.min(0.45, 280 / Math.max(vp1.width, vp1.height));
-      const { canvas } = await renderPdfPageToWhiteCanvas(pdf, p, thumbScale);
+      try {
+        const vp1 = page.getViewport({ scale: 1 });
+        const thumbScale = Math.min(0.45, 280 / Math.max(1, vp1.width, vp1.height));
+        const { canvas } = await renderPdfPageToWhiteCanvas(page, thumbScale);
 
-      thumbs.push({
-        pageNumber: p,
-        widthPt: vp1.width,
-        heightPt: vp1.height,
-        thumbnailUrl: canvas.toDataURL('image/jpeg', 0.84),
-        selected: true,
-        rotation: 0,
-      });
+        thumbs.push({
+          pageNumber: p,
+          widthPt: vp1.width,
+          heightPt: vp1.height,
+          thumbnailUrl: canvas.toDataURL('image/jpeg', 0.84),
+          selected: true,
+          rotation: 0,
+        });
+      } finally {
+        page.cleanup();
+      }
     }
 
     return thumbs;
@@ -165,26 +197,26 @@ export async function renderPdfPageAsImage(
   pageNumber = 1,
   targetWidth = 1400
 ): Promise<{ dataUrl: string; width: number; height: number }> {
-  if (!pdfBytes || pdfBytes.byteLength === 0) {
-    throw new Error('PDF_INVALID_OR_CORRUPT');
-  }
-  const copy = new Uint8Array(pdfBytes);
+  const copy = assertValidPdfBytes(pdfBytes);
   const loadingTask = pdfjsLib.getDocument({ data: copy });
   let pdf: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     pdf = await loadingTask.promise;
     const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
     const page = await pdf.getPage(safePage);
-    const vp1 = page.getViewport({ scale: 1 });
-    page.cleanup();
-    const scale = Math.max(1.2, Math.min(3.0, targetWidth / Math.max(1, vp1.width)));
-    const { canvas } = await renderPdfPageToWhiteCanvas(pdf, safePage, scale);
+    try {
+      const vp1 = page.getViewport({ scale: 1 });
+      const scale = Math.max(1.2, Math.min(3.0, targetWidth / Math.max(1, vp1.width)));
+      const { canvas } = await renderPdfPageToWhiteCanvas(page, scale);
 
-    return {
-      dataUrl: canvas.toDataURL('image/jpeg', 0.94),
-      width: canvas.width,
-      height: canvas.height,
-    };
+      return {
+        dataUrl: canvas.toDataURL('image/jpeg', 0.94),
+        width: canvas.width,
+        height: canvas.height,
+      };
+    } finally {
+      page.cleanup();
+    }
   } catch (err) {
     throw normalizePdfError(err);
   } finally {
@@ -416,7 +448,7 @@ export async function buildMultiPdfA4Sheets(
     const activePages = doc.pages.filter((p) => p.selected);
     if (activePages.length === 0) continue;
 
-    const copy = new Uint8Array(doc.bytes);
+    const copy = assertValidPdfBytes(doc.bytes);
     const loadingTask = pdfjsLib.getDocument({ data: copy });
     let pdf: pdfjsLib.PDFDocumentProxy | null = null;
     try {
@@ -424,34 +456,36 @@ export async function buildMultiPdfA4Sheets(
 
       for (const item of activePages) {
         const page = await pdf.getPage(item.pageNumber);
-        const vp1 = page.getViewport({ scale: 1, rotation: item.rotation });
-        page.cleanup();
-        const scale = Math.min(
-          2.6,
-          targetRes / Math.max(1, Math.max(vp1.width, vp1.height))
-        );
-        const { canvas: rawCanvas } = await renderPdfPageToWhiteCanvas(
-          pdf,
-          item.pageNumber,
-          scale,
-          item.rotation
-        );
+        try {
+          const vp1 = page.getViewport({ scale: 1, rotation: item.rotation });
+          const scale = Math.min(
+            2.6,
+            targetRes / Math.max(1, Math.max(vp1.width, vp1.height))
+          );
+          const { canvas: rawCanvas } = await renderPdfPageToWhiteCanvas(
+            page,
+            scale,
+            item.rotation
+          );
 
-        const trim = Math.max(0, Math.min(0.15, settings.trimMarginPct / 100));
-        const sx = Math.round(rawCanvas.width * trim);
-        const sy = Math.round(rawCanvas.height * trim);
-        const sw = Math.max(10, rawCanvas.width - sx * 2);
-        const sh = Math.max(10, rawCanvas.height - sy * 2);
+          const trim = Math.max(0, Math.min(0.15, settings.trimMarginPct / 100));
+          const sx = Math.round(rawCanvas.width * trim);
+          const sy = Math.round(rawCanvas.height * trim);
+          const sw = Math.max(10, rawCanvas.width - sx * 2);
+          const sh = Math.max(10, rawCanvas.height - sy * 2);
 
-        const cleanCanvas = document.createElement('canvas');
-        cleanCanvas.width = sw;
-        cleanCanvas.height = sh;
-        const cCtx = cleanCanvas.getContext('2d')!;
-        cCtx.fillStyle = '#ffffff';
-        cCtx.fillRect(0, 0, sw, sh);
-        cCtx.drawImage(rawCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-        applyCanvasToneFilter(cCtx, sw, sh, settings.filter);
-        renderedCanvases.push(cleanCanvas);
+          const cleanCanvas = document.createElement('canvas');
+          cleanCanvas.width = sw;
+          cleanCanvas.height = sh;
+          const cCtx = cleanCanvas.getContext('2d')!;
+          cCtx.fillStyle = '#ffffff';
+          cCtx.fillRect(0, 0, sw, sh);
+          cCtx.drawImage(rawCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+          applyCanvasToneFilter(cCtx, sw, sh, settings.filter);
+          renderedCanvases.push(cleanCanvas);
+        } finally {
+          page.cleanup();
+        }
       }
     } catch (err) {
       throw normalizePdfError(err);
@@ -669,42 +703,53 @@ export function buildExcelA4Sheets(
 
   const totalRawWidth = sheet.colWidthsPx.reduce((a, b) => a + b, 0);
   const colCount = sheet.colWidthsPx.length;
+  const rowCount = sheet.rows.length;
+  const estimatedRawHeight = rowCount * 36;
+  const sheetAspect = totalRawWidth / Math.max(1, estimatedRawHeight);
+
+  // Smart auto-orientation based on actual sheet aspect ratio (wide -> landscape, tall -> portrait)
   const orientation: 'portrait' | 'landscape' =
     settings.orientation === 'auto'
-      ? colCount >= 5 || totalRawWidth > 900
+      ? sheetAspect >= 1.15 || colCount >= 7
         ? 'landscape'
         : 'portrait'
       : settings.orientation;
 
-  const { w: sheetW, h: sheetH } = getPaperPixels(
+  const shouldFillFullPage = settings.fillFullPage !== false;
+
+  // Render Excel at sharp 300 DPI (1.5x over base 200 DPI) + lossless PNG so prints match native Excel darkness
+  const EXCEL_DPI_SCALE = 1.5;
+  const { w: baseW, h: baseH } = getPaperPixels(
     paperSize,
     orientation === 'landscape'
   );
-  const margin = settings.marginMm * MM_TO_PX;
+  const sheetW = Math.round(baseW * EXCEL_DPI_SCALE);
+  const sheetH = Math.round(baseH * EXCEL_DPI_SCALE);
+  const margin = Math.round(settings.marginMm * MM_TO_PX * EXCEL_DPI_SCALE);
   const printableW = sheetW - margin * 2;
-  const printableH = sheetH - margin * 2 - 44;
+  const printableH = sheetH - margin * 2 - Math.round(44 * EXCEL_DPI_SCALE);
 
-  // Strictly fit all columns within printableW when fitAllColumns is enabled
+  // Expand compact tables proportionally up to 5x so small sheets (e.g. 10x10) span full printable width
   const widthScale = settings.fitAllColumns
-    ? Math.min(1.5, printableW / Math.max(1, totalRawWidth))
-    : 1;
+    ? Math.min(5.0 * EXCEL_DPI_SCALE, printableW / Math.max(1, totalRawWidth))
+    : EXCEL_DPI_SCALE;
   const finalColWidths = sheet.colWidthsPx.map((w) => w * widthScale);
 
   const measureCanvas = document.createElement('canvas');
   const mCtx = measureCanvas.getContext('2d')!;
 
-  const computeLayoutForFont = (fontPx: number, padRatio = 0.36) => {
+  const computeLayoutForFont = (fontPx: number, padRatio = 0.38) => {
     const lineH = Math.round(fontPx * 1.28);
-    const cellPadX = Math.max(3, Math.round(fontPx * 0.38));
-    const cellPadY = Math.max(2, Math.round(fontPx * padRatio));
+    const cellPadX = Math.max(4, Math.round(fontPx * 0.38));
+    const cellPadY = Math.max(3, Math.round(fontPx * padRatio));
 
     const rowLayouts = sheet.rows.map((row, rIdx) => {
       const isHeader = rIdx === 0;
-      mCtx.font = `${isHeader ? '700' : '400'} ${fontPx}px "Plus Jakarta Sans", "Noto Sans Tamil", sans-serif`;
+      mCtx.font = `${isHeader ? '800' : '600'} ${fontPx}px "Plus Jakarta Sans", "Noto Sans Tamil", sans-serif`;
       let maxLines = 1;
       const cellLines = row.map((val, cIdx) => {
-        const cw = finalColWidths[cIdx] ?? 60;
-        const avail = Math.max(6, cw - cellPadX * 2);
+        const cw = finalColWidths[cIdx] ?? 90;
+        const avail = Math.max(8, cw - cellPadX * 2);
         const wrapped = wrapTextLines(mCtx, val, avail, settings.fitEntireSheet ? 2 : 3);
         maxLines = Math.max(maxLines, wrapped.length);
         return wrapped;
@@ -716,24 +761,63 @@ export function buildExcelA4Sheets(
     return { rowLayouts, lineH, cellPadX, cellPadY };
   };
 
-  // Start with proportional font size; scale down smoothly if dense columns
+  // Start with proportional crisp font size scaled cleanly with column expansion
+  const effectiveRelScale = widthScale / EXCEL_DPI_SCALE;
+  const titleBarH = Math.round(52 * EXCEL_DPI_SCALE);
+  const maxAllowedAutoFont = Math.round(42 * EXCEL_DPI_SCALE * settings.fontScale);
+  const minAllowedFont = Math.round(7 * EXCEL_DPI_SCALE);
+
   let baseFontPx = Math.round(
-    Math.max(9, Math.min(22, 20 * Math.min(1.05, widthScale * 1.1) * settings.fontScale))
+    Math.max(
+      11 * EXCEL_DPI_SCALE,
+      Math.min(
+        maxAllowedAutoFont,
+        21 * Math.min(2.2, Math.max(0.7, effectiveRelScale * 1.05)) * settings.fontScale * EXCEL_DPI_SCALE
+      )
+    )
   );
   let layout = computeLayoutForFont(baseFontPx);
-  const titleBarH = 48;
+
+  // If "Auto-Fill Full Page" is enabled and sheet naturally fits on 1 page, grow text so it fills A4 crisply
+  if (shouldFillFullPage) {
+    let totalH = titleBarH + layout.rowLayouts.reduce((s, r) => s + r.height, 0);
+    if (totalH < printableH * 0.9) {
+      const growthCeiling = Math.min(
+        Math.round(46 * EXCEL_DPI_SCALE),
+        Math.round(baseFontPx * Math.max(1.2, settings.fontScale * 1.9))
+      );
+      let candidate = baseFontPx;
+      while (candidate + 2 <= growthCeiling) {
+        const nextFont = candidate + 2;
+        const nextLayout = computeLayoutForFont(nextFont, 0.44);
+        const nextH = titleBarH + nextLayout.rowLayouts.reduce((s, r) => s + r.height, 0);
+        // Stop growing if table overflows 1 page or starts wrapping heavily on short rows
+        const avgLines =
+          nextLayout.rowLayouts.reduce(
+            (acc, r) => acc + Math.max(...r.cellLines.map((cl) => cl.length)),
+            0
+          ) / Math.max(1, nextLayout.rowLayouts.length);
+        if (nextH > printableH * 0.93 || avgLines > 2.3) break;
+        candidate = nextFont;
+        layout = nextLayout;
+        totalH = nextH;
+      }
+      baseFontPx = candidate;
+    }
+  }
 
   // If "Fit entire sheet onto 1 A4 page" is active, shrink font/padding until everything fits 1 page
   if (settings.fitEntireSheet) {
     let totalH = titleBarH + layout.rowLayouts.reduce((s, r) => s + r.height, 0);
-    while (totalH > printableH && baseFontPx > 7) {
+    while (totalH > printableH && baseFontPx > minAllowedFont) {
       baseFontPx -= 1;
       layout = computeLayoutForFont(baseFontPx, 0.24);
       totalH = titleBarH + layout.rowLayouts.reduce((s, r) => s + r.height, 0);
     }
   }
 
-  const { rowLayouts, lineH, cellPadX, cellPadY } = layout;
+  let { rowLayouts } = layout;
+  const { lineH, cellPadX } = layout;
 
   // Paginate rows across A4 sheets
   const headerLayout = rowLayouts[0];
@@ -761,7 +845,23 @@ export function buildExcelA4Sheets(
     if (currentRows.length > 0) pagesRows.push(currentRows);
   }
 
+  // If this is a single-page sheet and still short (e.g. 10x10 with brief text), stretch row heights proportionally
+  // up to 2.6x so the printed table fills the A4 paper cleanly instead of occupying a tiny quarter strip.
+  if (shouldFillFullPage && pagesRows.length === 1 && rowLayouts.length > 0) {
+    const rawRowsH = rowLayouts.reduce((s, r) => s + r.height, 0);
+    const availRowsH = printableH - titleBarH;
+    if (rawRowsH > 0 && rawRowsH < availRowsH * 0.88) {
+      const targetStretch = Math.min(2.6, (availRowsH * 0.94) / rawRowsH);
+      rowLayouts = rowLayouts.map((r) => ({
+        ...r,
+        height: Math.round(r.height * targetStretch),
+      }));
+      pagesRows[0] = rowLayouts;
+    }
+  }
+
   const totalTableW = Math.min(printableW, finalColWidths.reduce((a, b) => a + b, 0));
+  const tableStartX = margin + Math.max(0, Math.round((printableW - totalTableW) / 2));
 
   return pagesRows.map((pageRows, pageIndex) => {
     const canvas = document.createElement('canvas');
@@ -774,42 +874,49 @@ export function buildExcelA4Sheets(
     // Clip entire table drawing strictly within printable frame
     ctx.save();
     ctx.beginPath();
-    ctx.rect(margin - 2, margin - 2, printableW + 4, printableH + 8);
+    ctx.rect(margin - 3, margin - 3, printableW + 6, printableH + 12);
     ctx.clip();
 
-    let y = margin;
+    const pageContentH =
+      (pageIndex === 0 ? titleBarH : 0) + pageRows.reduce((s, r) => s + r.height, 0);
+    const verticalOffset =
+      shouldFillFullPage && pagesRows.length === 1 && pageContentH < printableH * 0.92
+        ? Math.round((printableH - pageContentH) * 0.32)
+        : 0;
+
+    let y = margin + verticalOffset;
 
     if (pageIndex === 0) {
-      ctx.fillStyle = '#0f172a';
-      ctx.font = '700 22px "Plus Jakarta Sans", "Noto Sans Tamil", sans-serif';
+      ctx.fillStyle = '#000000';
+      ctx.font = `800 ${Math.round(24 * EXCEL_DPI_SCALE)}px "Plus Jakarta Sans", "Noto Sans Tamil", sans-serif`;
       ctx.textAlign = 'left';
-      ctx.fillText(sheet.name, margin, y + 24);
-      ctx.fillStyle = '#64748b';
-      ctx.font = '500 16px "JetBrains Mono", monospace';
+      ctx.fillText(sheet.name, tableStartX, y + Math.round(28 * EXCEL_DPI_SCALE));
+      ctx.fillStyle = '#111827';
+      ctx.font = `600 ${Math.round(16 * EXCEL_DPI_SCALE)}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'right';
       ctx.fillText(
         `${sheet.rows.length} rows × ${colCount} cols · ${paperSize} ${orientation.toUpperCase()}`,
-        sheetW - margin,
-        y + 24
+        tableStartX + totalTableW,
+        y + Math.round(28 * EXCEL_DPI_SCALE)
       );
       y += titleBarH;
     }
 
     for (const rowObj of pageRows) {
-      let x = margin;
+      let x = tableStartX;
       if (rowObj.isHeader) {
-        ctx.fillStyle = '#eff6ff';
-        ctx.fillRect(margin, y, totalTableW, rowObj.height);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(tableStartX, y, totalTableW, rowObj.height);
       }
 
       rowObj.cellLines.forEach((lines, cIdx) => {
-        const cw = finalColWidths[cIdx] ?? 60;
-        if (x >= margin + printableW) return;
-        const clippedW = Math.min(cw, margin + printableW - x);
+        const cw = finalColWidths[cIdx] ?? 90;
+        if (x >= tableStartX + totalTableW) return;
+        const clippedW = Math.min(cw, tableStartX + totalTableW - x);
 
         if (settings.showGridlines) {
-          ctx.strokeStyle = rowObj.isHeader ? '#93c5fd' : '#cbd5e1';
-          ctx.lineWidth = 1.1;
+          ctx.strokeStyle = rowObj.isHeader ? '#000000' : '#334155';
+          ctx.lineWidth = rowObj.isHeader ? 2.6 : 1.9;
           ctx.strokeRect(x, y, clippedW, rowObj.height);
         }
 
@@ -819,16 +926,20 @@ export function buildExcelA4Sheets(
         ctx.rect(x + 1, y + 1, Math.max(0, clippedW - 2), Math.max(0, rowObj.height - 2));
         ctx.clip();
 
-        ctx.fillStyle = rowObj.isHeader ? '#0f172a' : '#1e293b';
-        ctx.font = `${rowObj.isHeader ? '700' : '400'} ${baseFontPx}px "Plus Jakarta Sans", "Noto Sans Tamil", sans-serif`;
+        ctx.fillStyle = '#000000';
+        ctx.font = `${rowObj.isHeader ? '800' : '600'} ${baseFontPx}px "Plus Jakarta Sans", "Noto Sans Tamil", sans-serif`;
 
         const rawText = lines.join(' ');
         const isNumeric = cIdx > 0 && !rowObj.isHeader && /^-?[\d,.]+$/.test(rawText.trim());
         ctx.textAlign = isNumeric ? 'right' : 'left';
         const textX = isNumeric ? x + clippedW - cellPadX : x + cellPadX;
 
+        // Vertically center wrapped text inside each cell for balanced full-page tables
+        const textBlockH = lines.length * lineH;
+        const firstBaselineY = y + (rowObj.height - textBlockH) / 2 + baseFontPx * 0.88;
+
         lines.forEach((ln, li) => {
-          ctx.fillText(ln, textX, y + cellPadY + baseFontPx * 0.85 + li * lineH);
+          ctx.fillText(ln, textX, firstBaselineY + li * lineH);
         });
 
         ctx.restore();
@@ -839,9 +950,9 @@ export function buildExcelA4Sheets(
 
     ctx.restore();
 
-    // Footer page indicator
-    ctx.fillStyle = '#64748b';
-    ctx.font = '500 16px "JetBrains Mono", monospace';
+    // Footer page indicator (crisp dark text)
+    ctx.fillStyle = '#111827';
+    ctx.font = `600 ${Math.round(16 * EXCEL_DPI_SCALE)}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
     ctx.fillText(
       `${sheet.name} — Page ${pageIndex + 1} of ${pagesRows.length}`,
@@ -852,7 +963,7 @@ export function buildExcelA4Sheets(
     return {
       id: `excel-${paperSize.toLowerCase()}-${pageIndex + 1}`,
       label: `${sheet.name} (${pageIndex + 1}/${pagesRows.length})`,
-      dataUrl: canvas.toDataURL('image/jpeg', 0.93),
+      dataUrl: canvas.toDataURL('image/png'),
       orientation,
       paperSize,
     };
@@ -1398,18 +1509,35 @@ export async function prepareSheetsForPrint(
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const pad = Math.round(Math.max(0, options.marginMm) * MM_TO_PX);
+    const isExcelSheet = sheet.id.startsWith('excel-');
+    const padPxPerMm = isExcelSheet ? MM_TO_PX * 1.5 : MM_TO_PX;
+    const pad = Math.round(Math.max(0, options.marginMm) * padPxPerMm);
     const drawW = Math.max(32, canvas.width - pad * 2);
     const drawH = Math.max(32, canvas.height - pad * 2);
     ctx.drawImage(img, pad, pad, drawW, drawH);
 
     if (options.colorMode === 'bw') {
-      applyCanvasToneFilter(ctx, canvas.width, canvas.height, 'xerox-bw');
+      if (isExcelSheet) {
+        // Pure crisp grayscale for Excel without +8 brightness wash so text & gridlines stay jet-black
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          // Deepen dark strokes/text cleanly while keeping paper pure white
+          const sharpened = lum < 185 ? Math.max(0, lum * 0.65) : lum > 235 ? 255 : lum;
+          d[i] = d[i + 1] = d[i + 2] = sharpened;
+        }
+        ctx.putImageData(imgData, 0, 0);
+      } else {
+        applyCanvasToneFilter(ctx, canvas.width, canvas.height, 'xerox-bw');
+      }
     }
 
     transformed.push({
       ...sheet,
-      dataUrl: canvas.toDataURL('image/jpeg', 0.94),
+      dataUrl: isExcelSheet
+        ? canvas.toDataURL('image/png')
+        : canvas.toDataURL('image/jpeg', 0.94),
     });
   }
 
