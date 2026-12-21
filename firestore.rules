@@ -451,6 +451,7 @@ service cloud.firestore {
         isValidId(requestId) &&
         isValidSubscriptionRequest(incoming(), requestId) &&
         incoming().shopUid == request.auth.uid &&
+        incoming().shopEmail == request.auth.token.email &&
         incoming().status == 'pending' &&
         incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
@@ -517,6 +518,7 @@ service cloud.firestore {
         isValidId(entryId) &&
         isValidPrintEarning(incoming(), entryId) &&
         incoming().shopUid == request.auth.uid &&
+        incoming().shopEmail == request.auth.token.email &&
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/shops/$(request.auth.uid));
 

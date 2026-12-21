@@ -30,8 +30,11 @@ interface DeskQueue {
 }
 
 const PORT = Number(process.env.PORT) || 3000;
-const JOB_TTL_MS = 15 * 60 * 1000;
+const JOB_TTL_MS = 10 * 60 * 1000;
 const MAX_JOBS_PER_DESK = 20;
+const MAX_ACTIVE_DESKS = 500;
+const MAX_TOTAL_QUEUE_BYTES = 300 * 1024 * 1024;
+const MAX_UPLOADS_PER_MIN_PER_IP = 30;
 const MAX_FILES_PER_JOB = 15;
 const MAX_JOB_RAW_BYTES = 26 * 1024 * 1024;
 const DESK_CODE_REGEX = /^DK-[A-F0-9]{16}$/;
@@ -52,6 +55,19 @@ const ALLOWED_MIME_PREFIXES = [
 ];
 
 const deskQueues = new Map<string, DeskQueue>();
+const uploadRateByIp = new Map<string, { count: number; resetAtMs: number }>();
+
+function checkUploadRateLimit(ipKey: string): boolean {
+  const now = Date.now();
+  const bucket = uploadRateByIp.get(ipKey);
+  if (!bucket || now >= bucket.resetAtMs) {
+    uploadRateByIp.set(ipKey, { count: 1, resetAtMs: now + 60_000 });
+    return true;
+  }
+  if (bucket.count >= MAX_UPLOADS_PER_MIN_PER_IP) return false;
+  bucket.count += 1;
+  return true;
+}
 
 function getOrCreateDesk(deskCode: string): DeskQueue {
   let entry = deskQueues.get(deskCode);
@@ -115,6 +131,11 @@ function broadcastToDesk(deskCode: string, payload: unknown): void {
 
 function pruneExpiredJobs(): void {
   const now = Date.now();
+  for (const [ip, bucket] of uploadRateByIp.entries()) {
+    if (now >= bucket.resetAtMs) {
+      uploadRateByIp.delete(ip);
+    }
+  }
   for (const [deskCode, desk] of deskQueues.entries()) {
     const before = desk.jobs.length;
     const removedIds: string[] = [];
@@ -134,12 +155,30 @@ function pruneExpiredJobs(): void {
   }
 }
 
-const pruneTimer = setInterval(pruneExpiredJobs, 60_000);
+function getTotalQueueBytes(): number {
+  let total = 0;
+  for (const desk of deskQueues.values()) {
+    for (const job of desk.jobs) {
+      for (const f of job.files) {
+        total += f.dataBuffer.byteLength;
+      }
+    }
+  }
+  return total;
+}
+
+const pruneTimer = setInterval(pruneExpiredJobs, 30_000);
 pruneTimer.unref();
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '40mb' }));
   app.use(
     '/api/transfer/:deskCode/bin',
@@ -211,9 +250,23 @@ async function startServer() {
 
   // Fast Binary Customer Upload Endpoint (0% Base64 bloat, zero regex CPU stall)
   app.post('/api/transfer/:deskCode/bin', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkUploadRateLimit(clientIp)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED' });
+      return;
+    }
     const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
     if (!DESK_CODE_REGEX.test(deskCode)) {
       res.status(400).json({ error: 'INVALID_DESK_CODE' });
+      return;
+    }
+    if (!deskQueues.has(deskCode) && deskQueues.size >= MAX_ACTIVE_DESKS) {
+      res.status(503).json({ error: 'SERVER_BUSY' });
+      return;
+    }
+    pruneExpiredJobs();
+    if (getTotalQueueBytes() >= MAX_TOTAL_QUEUE_BYTES) {
+      res.status(503).json({ error: 'QUEUE_FULL' });
       return;
     }
 
@@ -338,9 +391,23 @@ async function startServer() {
 
   // Public Customer Upload Endpoint (JSON Base64 fallback for legacy clients, stored as Buffer)
   app.post('/api/transfer/:deskCode', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!checkUploadRateLimit(clientIp)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED' });
+      return;
+    }
     const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
     if (!DESK_CODE_REGEX.test(deskCode)) {
       res.status(400).json({ error: 'INVALID_DESK_CODE' });
+      return;
+    }
+    if (!deskQueues.has(deskCode) && deskQueues.size >= MAX_ACTIVE_DESKS) {
+      res.status(503).json({ error: 'SERVER_BUSY' });
+      return;
+    }
+    pruneExpiredJobs();
+    if (getTotalQueueBytes() >= MAX_TOTAL_QUEUE_BYTES) {
+      res.status(503).json({ error: 'QUEUE_FULL' });
       return;
     }
 

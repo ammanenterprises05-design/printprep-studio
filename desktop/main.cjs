@@ -817,37 +817,98 @@ ipcMain.handle('printprep:list-printers', async () => {
   }
 });
 
-ipcMain.handle('printprep:print-to-device', (_event, opts = {}) => {
-  if (!printprepView || printprepView.webContents.isDestroyed()) {
-    return Promise.resolve({ ok: false, error: 'WINDOW_NOT_READY' });
-  }
-  const deviceName = typeof opts.deviceName === 'string' ? opts.deviceName.trim() : '';
-  const silent = Boolean(opts.silent && deviceName);
-  const color = typeof opts.color === 'boolean' ? opts.color : true;
+let printCallInProgress = false;
 
-  const printOptions = {
-    silent,
-    printBackground: true,
-    color,
-    margins: { marginType: 'none' },
-  };
-  if (deviceName) {
-    printOptions.deviceName = deviceName;
-  }
-
+function runElectronPrintAttempt(printOptions) {
   return new Promise((resolve) => {
+    const startedAt = Date.now();
     try {
       printprepView.webContents.print(printOptions, (success, failureReason) => {
+        const elapsedMs = Date.now() - startedAt;
         if (success) {
-          resolve({ ok: true });
-        } else {
-          resolve({ ok: false, error: failureReason || 'PRINT_CANCELLED' });
+          resolve({ ok: true, elapsedMs });
+          return;
         }
+        const rawReason = String(failureReason || '').trim();
+        const lower = rawReason.toLowerCase();
+        // Only treat an explicit "cancel" string as user cancellation; empty string on fast failure means Win32 dialog did not open
+        if (lower.includes('cancel') && elapsedMs >= 300) {
+          resolve({ ok: false, error: 'CANCELLED', elapsedMs });
+          return;
+        }
+        resolve({ ok: false, error: rawReason || 'PRINT_DIALOG_FAILED', elapsedMs });
       });
     } catch (err) {
-      resolve({ ok: false, error: err && err.message ? err.message : 'PRINT_FAILED' });
+      resolve({
+        ok: false,
+        error: err && err.message ? err.message : 'PRINT_FAILED',
+        elapsedMs: Date.now() - startedAt,
+      });
     }
   });
+}
+
+ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
+  if (!printprepView || printprepView.webContents.isDestroyed()) {
+    return { ok: false, error: 'WINDOW_NOT_READY' };
+  }
+  if (printCallInProgress) {
+    return { ok: false, error: 'PRINT_BUSY' };
+  }
+  printCallInProgress = true;
+  try {
+    const deviceName = typeof opts.deviceName === 'string' ? opts.deviceName.trim() : '';
+    const silent = Boolean(opts.silent && deviceName);
+    const color = typeof opts.color === 'boolean' ? opts.color : true;
+
+    // Ensure the main window & printprep WebContentsView own focus so the Windows print dialog opens in front on the first click
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    if (!printprepView.webContents.isDestroyed()) {
+      printprepView.webContents.focus();
+    }
+
+    // Small settle delay lets React finish closing PrintModal & painting sheets before Win32 opens the print dialog
+    await new Promise((r) => setTimeout(r, 120));
+    if (!printprepView || printprepView.webContents.isDestroyed()) {
+      return { ok: false, error: 'WINDOW_NOT_READY' };
+    }
+
+    const printOptions = {
+      silent,
+      printBackground: true,
+      color,
+      margins: { marginType: 'none' },
+    };
+    if (deviceName) {
+      printOptions.deviceName = deviceName;
+    }
+
+    let result = await runElectronPrintAttempt(printOptions);
+
+    // First-call Windows/Electron recovery: if the dialog failed immediately or rejected deviceName, retry once without deviceName
+    if (!result.ok && !silent && result.error !== 'CANCELLED') {
+      await new Promise((r) => setTimeout(r, 180));
+      if (!printprepView || printprepView.webContents.isDestroyed()) {
+        return { ok: false, error: 'WINDOW_NOT_READY' };
+      }
+      printprepView.webContents.focus();
+      const fallbackOpts = {
+        silent: false,
+        printBackground: true,
+        color,
+        margins: { marginType: 'none' },
+      };
+      result = await runElectronPrintAttempt(fallbackOpts);
+    }
+
+    return { ok: result.ok, ...(result.error ? { error: result.error } : {}) };
+  } finally {
+    printCallInProgress = false;
+  }
 });
 
 ipcMain.handle('printprep:get-downloads-path', () => getDownloadsDir());

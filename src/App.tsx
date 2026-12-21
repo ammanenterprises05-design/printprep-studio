@@ -1205,14 +1205,15 @@ export default function App() {
             color: targetPrinter.color,
           });
           if (!res?.ok) {
-            const reason = String(res?.error || '').toLowerCase();
-            if (reason && !reason.includes('cancel')) {
-              window.addEventListener('afterprint', cleanup, { once: true });
-              window.print();
+            const reason = String(res?.error || '').trim().toLowerCase();
+            // User explicitly cancelled the native print dialog -> keep customer files safely
+            if (reason === 'cancelled' || reason === 'print_cancelled') {
+              setPrintSheets(null);
               return;
             }
-            // Cancelled or failed silently: clear print-only DOM without wiping user files
-            setPrintSheets(null);
+            // Any other failure (including empty reason on first Windows call) falls back to browser print dialog
+            window.addEventListener('afterprint', cleanup, { once: true });
+            window.print();
             return;
           }
           cleanup();
@@ -1220,20 +1221,28 @@ export default function App() {
           window.addEventListener('afterprint', cleanup, { once: true });
           window.print();
         }
-      });
+      }, processedSheets.length);
       return;
     }
 
     window.addEventListener('afterprint', cleanup, { once: true });
-    triggerBrowserPrint();
+    triggerBrowserPrint(undefined, processedSheets.length);
   };
 
-  const triggerBrowserPrint = (customPrintFn?: () => Promise<void> | void) => {
-    requestAnimationFrame(() => {
+  const triggerBrowserPrint = (
+    customPrintFn?: () => Promise<void> | void,
+    expectedSheetCount = 0
+  ) => {
+    const runWhenReady = (attemptsLeft: number) => {
       requestAnimationFrame(() => {
         const imgs = Array.from(
           document.querySelectorAll<HTMLImageElement>('.print-only-sheets img')
         );
+        // Wait until React mounts the newly prepared print sheets (prevents blank/dropped first print)
+        if (expectedSheetCount > 0 && imgs.length < expectedSheetCount && attemptsLeft > 0) {
+          setTimeout(() => runWhenReady(attemptsLeft - 1), 35);
+          return;
+        }
         const decodePromises = imgs.map((img) => {
           if (img.complete && img.naturalWidth > 0) {
             return typeof img.decode === 'function'
@@ -1248,16 +1257,19 @@ export default function App() {
         });
         Promise.race([
           Promise.all(decodePromises),
-          new Promise<void>((resolve) => setTimeout(resolve, 600)),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
         ]).finally(() => {
-          if (customPrintFn) {
-            void customPrintFn();
-          } else {
-            window.print();
-          }
+          requestAnimationFrame(() => {
+            if (customPrintFn) {
+              void customPrintFn();
+            } else {
+              window.print();
+            }
+          });
         });
       });
-    });
+    };
+    runWhenReady(12);
   };
 
   const scrollToWorkspace = (nextMode: AppMode) => {

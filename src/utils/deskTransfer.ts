@@ -182,10 +182,15 @@ async function compressImageToJpegBytes(
 
     if (typeof createImageBitmap === 'function') {
       try {
-        bitmap = await createImageBitmap(file);
-        source = bitmap;
-        width = bitmap.width;
-        height = bitmap.height;
+        bitmap = await Promise.race([
+          createImageBitmap(file),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 8_000)),
+        ]);
+        if (bitmap) {
+          source = bitmap;
+          width = bitmap.width;
+          height = bitmap.height;
+        }
       } catch {
         bitmap = null;
       }
@@ -196,8 +201,15 @@ async function compressImageToJpegBytes(
       revokeUrl = url;
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('IMG_DECODE_FAIL'));
+        const t = setTimeout(() => reject(new Error('IMG_DECODE_TIMEOUT')), 8_000);
+        el.onload = () => {
+          clearTimeout(t);
+          resolve(el);
+        };
+        el.onerror = () => {
+          clearTimeout(t);
+          reject(new Error('IMG_DECODE_FAIL'));
+        };
         el.src = url;
       });
       source = img;
@@ -295,9 +307,7 @@ function packBinaryTransferFrame(
   new DataView(lenBytes.buffer).setUint32(0, headerBytes.byteLength, false);
   const parts: BlobPart[] = [lenBytes, headerBytes];
   for (const f of files) {
-    const copy = new Uint8Array(f.byteLength);
-    copy.set(f);
-    parts.push(copy);
+    parts.push(f as BlobPart);
   }
   return new Blob(parts, { type: 'application/octet-stream' });
 }
@@ -312,11 +322,15 @@ export async function sendFilesToShopDesk(params: {
   onProgress?: (percent: number) => void;
 }): Promise<{ jobId: string; deskOnline: boolean }> {
   params.onStageChange?.('preparing');
-  params.onProgress?.(5);
+  params.onProgress?.(4);
 
-  const prepared = await Promise.all(
-    params.files.slice(0, MAX_UPLOAD_FILES).map((f) => prepareFileForCustomerUpload(f))
-  );
+  // Prepare sequentially to avoid spiking RAM or freezing customer mobile browsers
+  const selected = params.files.slice(0, MAX_UPLOAD_FILES);
+  const prepared: PreparedBinaryUploadFile[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    prepared.push(await prepareFileForCustomerUpload(selected[i]));
+    params.onProgress?.(Math.min(12, Math.round(4 + ((i + 1) / Math.max(1, selected.length)) * 8)));
+  }
 
   const totalBytes = prepared.reduce((sum, f) => sum + f.size, 0);
   if (totalBytes > MAX_UPLOAD_TOTAL_BYTES) {
@@ -377,14 +391,32 @@ export async function sendFilesToShopDesk(params: {
   });
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchDeskJobs(
   deskCode: string,
   deskSecret: string
 ): Promise<LiveCustomerJobMeta[]> {
-  const res = await fetch(`/api/desk/${encodeURIComponent(deskCode)}/jobs`, {
-    headers: { Authorization: `Bearer ${deskSecret}` },
-    cache: 'no-store',
-  });
+  const res = await fetchWithTimeout(
+    `/api/desk/${encodeURIComponent(deskCode)}/jobs`,
+    {
+      headers: { Authorization: `Bearer ${deskSecret}` },
+      cache: 'no-store',
+    },
+    10_000
+  );
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
   const data = (await res.json()) as { jobs: LiveCustomerJobMeta[] };
   return data.jobs || [];
@@ -395,12 +427,13 @@ export async function consumeDeskJob(
   deskSecret: string,
   jobId: string
 ): Promise<LiveCustomerJobPayload> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `/api/desk/${encodeURIComponent(deskCode)}/jobs/${encodeURIComponent(jobId)}/consume-bin`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${deskSecret}` },
-    }
+    },
+    30_000
   );
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
 
@@ -463,6 +496,7 @@ export function connectDeskInboxSocket(params: {
   let closed = false;
   let ws: WebSocket | null = null;
   let wsAuthed = false;
+  let lastServerActivityAt = Date.now();
   let initialized = false;
   let reconnectDelay = 800;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -527,6 +561,7 @@ export function connectDeskInboxSocket(params: {
 
     ws.onopen = () => {
       if (closed || !ws) return;
+      lastServerActivityAt = Date.now();
       ws.send(
         JSON.stringify({
           type: 'auth',
@@ -536,13 +571,20 @@ export function connectDeskInboxSocket(params: {
       );
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'ping' }));
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        // Detect silently stalled/half-dead proxy sockets and force clean reconnect
+        if (wsAuthed && Date.now() - lastServerActivityAt > 35_000) {
+          wsAuthed = false;
+          ws.close();
+          void syncViaHttp();
+          return;
         }
-      }, 20_000);
+        ws.send(JSON.stringify({ type: 'ping' }));
+      }, 15_000);
     };
 
     ws.onmessage = (event) => {
+      lastServerActivityAt = Date.now();
       try {
         const msg = JSON.parse(String(event.data)) as {
           type?: string;
@@ -550,6 +592,9 @@ export function connectDeskInboxSocket(params: {
           job?: LiveCustomerJobMeta;
           jobId?: string;
         };
+        if (msg.type === 'pong') {
+          return;
+        }
         if (msg.type === 'init_jobs' && Array.isArray(msg.jobs)) {
           wsAuthed = true;
           reconnectDelay = 800;
@@ -590,12 +635,12 @@ export function connectDeskInboxSocket(params: {
   void syncViaHttp();
   connect();
 
-  // Safety net: if WebSocket is dropped/buffered by a proxy, poll every 1.5s
+  // Safety net: if WebSocket is dropped/buffered by a proxy, poll every 2.5s
   pollTimer = setInterval(() => {
     if (!wsAuthed) {
       void syncViaHttp();
     }
-  }, 1500);
+  }, 2500);
 
   const handleWake = () => {
     if (!closed && document.visibilityState === 'visible') {
