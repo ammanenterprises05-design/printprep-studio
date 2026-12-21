@@ -5,6 +5,7 @@ import {
   Download,
   FileArchive,
   FileCheck2,
+  FileText,
   Printer,
   ZoomIn,
   ZoomOut,
@@ -13,6 +14,14 @@ import type { PaperSize, PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { getPaperDimensionsMm } from '../utils/passportPresets';
 
+export interface PdfFastSummary {
+  docCount: number;
+  selectedPages: number;
+  totalPages: number;
+  pagesPerSheet: number;
+  filterLabel: string;
+}
+
 interface A4PreviewPanelProps {
   sheets: PreparedA4Sheet[];
   paperSize: PaperSize;
@@ -20,6 +29,8 @@ interface A4PreviewPanelProps {
   exporting: boolean;
   activeModesCount: number;
   t: Translations;
+  previewSkipped?: boolean;
+  pdfSummary?: PdfFastSummary | null;
   onChangePaperSize: (size: PaperSize) => void;
   onDownloadPdf: () => void;
   onPrint: () => void;
@@ -34,6 +45,8 @@ export const A4PreviewPanel: React.FC<A4PreviewPanelProps> = ({
   exporting,
   activeModesCount,
   t,
+  previewSkipped = false,
+  pdfSummary = null,
   onChangePaperSize,
   onDownloadPdf,
   onPrint,
@@ -58,25 +71,44 @@ export const A4PreviewPanel: React.FC<A4PreviewPanelProps> = ({
   const isPhotoSheetMode =
     activePaper === '4x6' || activePaper === '5x7' || activePaper === '6x8';
 
+  const estPdfSheets =
+    pdfSummary && pdfSummary.selectedPages > 0
+      ? Math.ceil(pdfSummary.selectedPages / Math.max(1, pdfSummary.pagesPerSheet))
+      : 0;
+  const canAction = previewSkipped
+    ? Boolean(pdfSummary && pdfSummary.selectedPages > 0)
+    : sheets.length > 0;
+
   return (
     <aside className="studio-card flex flex-col overflow-hidden lg:sticky lg:top-6">
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/60 px-4 py-3">
         <div>
           <h3 className="font-display text-sm font-bold text-slate-900">
-            {t.previewTitle}
+            {previewSkipped ? t.pdfFastModeTitle : t.previewTitle}
           </h3>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 font-mono-tabular">
             <span>{dimLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{activePaper}</span>
-            {sheets.length > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {t.pageOf} {pageIdx + 1} / {sheets.length}
-                </span>
-              </>
+            {previewSkipped ? (
+              estPdfSheets > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {estPdfSheets} {t.pdfSummaryEstSheetsLabel}
+                  </span>
+                </>
+              )
+            ) : (
+              sheets.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {t.pageOf} {pageIdx + 1} / {sheets.length}
+                  </span>
+                </>
+              )
             )}
           </div>
         </div>
@@ -152,12 +184,77 @@ export const A4PreviewPanel: React.FC<A4PreviewPanelProps> = ({
         </div>
       </div>
 
-      {/* Drafting Desk Canvas */}
-      <div className="desk-grid-bg flex min-h-[430px] max-h-[64vh] items-center justify-center overflow-auto p-5">
+      {/* Drafting Desk Canvas / Fast PDF Summary */}
+      <div
+        className={`flex items-center justify-center overflow-auto p-5 ${
+          previewSkipped ? 'min-h-[260px] bg-slate-50/40' : 'desk-grid-bg min-h-[430px] max-h-[64vh]'
+        }`}
+      >
         {building ? (
           <div className="text-center text-sm font-medium text-slate-600">
             {t.buildingPreview}
           </div>
+        ) : previewSkipped ? (
+          pdfSummary && pdfSummary.selectedPages > 0 ? (
+            <div className="w-full max-w-[360px] space-y-4 rounded-2xl border border-blue-200/80 bg-white p-5 shadow-xs">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700 border border-blue-100">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 truncate">
+                    {t.pdfFastModeTitle}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {activePaper} · {pdfSummary.pagesPerSheet}/sheet · {pdfSummary.filterLabel}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2.5">
+                  <div className="font-mono-tabular text-base font-extrabold text-slate-900">
+                    {pdfSummary.docCount}
+                  </div>
+                  <div className="mt-0.5 text-[10px] font-semibold text-slate-500 leading-tight">
+                    {t.pdfSummaryFilesLabel}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/60 px-2 py-2.5">
+                  <div className="font-mono-tabular text-base font-extrabold text-blue-800">
+                    {pdfSummary.selectedPages}/{pdfSummary.totalPages}
+                  </div>
+                  <div className="mt-0.5 text-[10px] font-semibold text-blue-700 leading-tight">
+                    {t.pdfSummarySelectedPagesLabel}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-2 py-2.5">
+                  <div className="font-mono-tabular text-base font-extrabold text-emerald-800">
+                    {estPdfSheets}
+                  </div>
+                  <div className="mt-0.5 text-[10px] font-semibold text-emerald-700 leading-tight">
+                    {t.pdfSummaryEstSheetsLabel}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-600">
+                {t.pdfFastModeDesc}
+              </p>
+            </div>
+          ) : (
+            <div className="flex max-w-[280px] flex-col items-center text-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-blue-100 bg-blue-50/70 text-blue-600 shadow-2xs">
+                <FileText className="h-6 w-6" />
+              </div>
+              <p className="text-sm font-semibold text-slate-800">
+                {t.pdfFastModeTitle}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                {t.pdfFastModeEmptyDesc}
+              </p>
+            </div>
+          )
         ) : !activeSheet ? (
           <div className="flex max-w-[260px] flex-col items-center text-center">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-blue-100 bg-blue-50/70 text-blue-600 shadow-2xs">
@@ -195,7 +292,7 @@ export const A4PreviewPanel: React.FC<A4PreviewPanelProps> = ({
         <button
           type="button"
           onClick={onDownloadPdf}
-          disabled={sheets.length === 0 || exporting || building}
+          disabled={!canAction || exporting || building}
           className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-blue-700/20 transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none whitespace-nowrap"
         >
           <Download className="h-4 w-4" />
@@ -205,7 +302,7 @@ export const A4PreviewPanel: React.FC<A4PreviewPanelProps> = ({
         <button
           type="button"
           onClick={onPrint}
-          disabled={sheets.length === 0 || building}
+          disabled={!canAction || building}
           className="flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
         >
           <Printer className="h-4 w-4" />

@@ -48,6 +48,7 @@ import {
   type PhotoLayoutPreset,
   type PhotoSettings,
   type PreparedA4Sheet,
+  type PrintEarningCategory,
   type ShopAccount,
   type ShopPrintRates,
 } from './types/print';
@@ -105,6 +106,7 @@ import {
   PrintModal,
   type PrintEarningSubmission,
 } from './components/PrintModal';
+import { PaymentConfirmModal } from './components/PaymentConfirmModal';
 import { AuthGate } from './components/AuthGate';
 import { LandingPage } from './components/LandingPage';
 import { SubscriptionModal } from './components/SubscriptionModal';
@@ -173,6 +175,20 @@ export default function App() {
   const [printModalSheets, setPrintModalSheets] = useState<PreparedA4Sheet[] | null>(null);
   const [printModalIsBatchAll, setPrintModalIsBatchAll] = useState(false);
   const [printSheets, setPrintSheets] = useState<PreparedA4Sheet[] | null>(null);
+  const [pendingPayment, setPendingPayment] = useState<{
+    amountInr: number;
+    colorMode: 'color' | 'bw';
+    sheetCount: number;
+    category: PrintEarningCategory;
+    itemSummary: string;
+    customerName: string;
+    source: 'qr' | 'studio';
+    autoClearAfterPrint: boolean;
+    printedMode: AppMode;
+    wasBatchAll: boolean;
+    remainingActiveAfterThis: AppMode[];
+  } | null>(null);
+  const [savingPendingPayment, setSavingPendingPayment] = useState(false);
   const mixedFileInputRef = useRef<HTMLInputElement>(null);
 
   // Auth, 3-Day Trial, Subscription, Shop Rates & Admin State
@@ -240,7 +256,8 @@ export default function App() {
   const [liveJobs, setLiveJobs] = useState<LiveCustomerJobMeta[]>([]);
   const [loadingJobId, setLoadingJobId] = useState<string | null>(null);
   const [activeJobCustomerName, setActiveJobCustomerName] = useState<string | null>(null);
-  const [activeJobPrintColor, setActiveJobPrintColor] = useState<'color' | 'bw'>('color');
+  const [activeJobPrintColor, setActiveJobPrintColor] = useState<'color' | 'bw'>('bw');
+  const [activeJobHasExplicitColor, setActiveJobHasExplicitColor] = useState<boolean>(false);
   const [activeJobCopies, setActiveJobCopies] = useState<number>(1);
   const [billToast, setBillToast] = useState<string | null>(null);
   const [intakeNotice, setIntakeNotice] = useState<string | null>(null);
@@ -917,9 +934,15 @@ export default function App() {
     t.pasteImportedLabel,
   ]);
 
-  // Recompute A4/A3 sheets whenever current mode's inputs or settings change
+  // Recompute A4/A3 sheets whenever current mode's inputs or settings change (skip live preview in PDF mode for speed)
   useEffect(() => {
     if (customerRouteParams || !authReady || !authUser || !onboardingReady || !access.allowed) return;
+    if (mode === 'pdf') {
+      setPreparedSheets([]);
+      setWorkspaceError(null);
+      setBuilding(false);
+      return;
+    }
     let cancelled = false;
     const run = async () => {
       setBuilding(true);
@@ -930,10 +953,6 @@ export default function App() {
           sheets = await buildIdCardA4Sheets(idFront, idBack, idSettings, paperSize);
         } else if (mode === 'passport') {
           sheets = await buildPassportPhotoSheets(passportPhotos, passportSettings);
-        } else if (mode === 'pdf') {
-          if (pdfDocs.some((d) => d.pages.some((p) => p.selected))) {
-            sheets = await buildMultiPdfA4Sheets(pdfDocs, pdfSettings, paperSize);
-          }
         } else if (mode === 'excel') {
           const active = excelSheets[activeExcelIdx] ?? null;
           sheets = buildExcelA4Sheets(active, excelSettings, paperSize);
@@ -1017,7 +1036,35 @@ export default function App() {
     }
   };
 
+  const buildPdfSheetsOnDemand = async (): Promise<PreparedA4Sheet[]> => {
+    if (!pdfDocs.some((d) => d.pages.some((p) => p.selected))) return [];
+    setBuilding(true);
+    setWorkspaceError(null);
+    try {
+      return await buildMultiPdfA4Sheets(pdfDocs, pdfSettings, paperSize);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      const msg =
+        code === 'PDF_PASSWORD_PROTECTED'
+          ? t.pdfPasswordError
+          : code === 'PDF_EMPTY_FILE'
+          ? `${t.pdfLoadError} (0 bytes)`
+          : t.pdfLoadError;
+      setWorkspaceError(msg);
+      return [];
+    } finally {
+      setBuilding(false);
+    }
+  };
+
   const handleDownloadPdf = async () => {
+    if (mode === 'pdf') {
+      const sheets = await buildPdfSheetsOnDemand();
+      if (sheets.length > 0) {
+        await downloadPdfFromSheets(sheets);
+      }
+      return;
+    }
     await downloadPdfFromSheets(preparedSheets);
   };
 
@@ -1037,7 +1084,8 @@ export default function App() {
     setPrintedModes([]);
     setAllottedSourceLabel(null);
     setActiveJobCustomerName(null);
-    setActiveJobPrintColor('color');
+    setActiveJobPrintColor('bw');
+    setActiveJobHasExplicitColor(false);
     setActiveJobCopies(1);
   };
 
@@ -1058,7 +1106,15 @@ export default function App() {
     }
   };
 
-  const handleOpenPrintCenter = () => {
+  const handleOpenPrintCenter = async () => {
+    if (mode === 'pdf') {
+      const sheets = await buildPdfSheetsOnDemand();
+      if (sheets.length === 0) return;
+      setPrintModalSheets(sheets);
+      setPrintModalIsBatchAll(false);
+      setPrintModalOpen(true);
+      return;
+    }
     if (preparedSheets.length === 0) return;
     setPrintModalSheets(null);
     setPrintModalIsBatchAll(false);
@@ -1143,20 +1199,72 @@ export default function App() {
     setTimeout(() => setBillToast(null), 3500);
   };
 
+  const finalizeAfterPrint = (meta: {
+    autoClearAfterPrint: boolean;
+    printedMode: AppMode;
+    wasBatchAll: boolean;
+    remainingActiveAfterThis: AppMode[];
+  }) => {
+    if (meta.autoClearAfterPrint) {
+      if (meta.wasBatchAll || meta.remainingActiveAfterThis.length === 0) {
+        clearAllCustomerFiles();
+      } else {
+        // Section-by-section printing: clear ONLY the printed section and jump to next ready section!
+        clearSingleModeFiles(meta.printedMode);
+        setMode(meta.remainingActiveAfterThis[0]);
+      }
+    } else {
+      setPrintedModes((prev) =>
+        prev.includes(meta.printedMode) ? prev : [...prev, meta.printedMode]
+      );
+    }
+  };
+
+  const handleConfirmPendingPayment = async (
+    finalAmountInr: number,
+    shouldSave: boolean
+  ) => {
+    const snap = pendingPayment;
+    if (!snap) return;
+    setSavingPendingPayment(true);
+    try {
+      if (shouldSave && finalAmountInr > 0 && shopAccount) {
+        await recordPrintEarning({
+          shop: shopAccount,
+          customerName: snap.customerName,
+          source: snap.source,
+          category: snap.category,
+          colorMode: snap.colorMode,
+          sheetCount: snap.sheetCount,
+          itemSummary: snap.itemSummary,
+          amountInr: finalAmountInr,
+        });
+        setTodayEarningsTotal(
+          (prev) => prev + Math.max(0, Math.round(finalAmountInr))
+        );
+        setBillToast(`${t.billSavedToast}: ₹${Math.round(finalAmountInr)}`);
+        setTimeout(() => setBillToast(null), 3500);
+      }
+      setPendingPayment(null);
+      finalizeAfterPrint(snap);
+    } finally {
+      setSavingPendingPayment(false);
+    }
+  };
+
+  const handleSkipPendingPayment = () => {
+    const snap = pendingPayment;
+    setPendingPayment(null);
+    if (snap) {
+      finalizeAfterPrint(snap);
+    }
+  };
+
   const handleExecutePrint = (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission,
-    targetPrinter?: { deviceName?: string; silent: boolean; color: boolean }
+    earning?: PrintEarningSubmission
   ) => {
-    if (earning?.save) {
-      void saveBillEarning({
-        amountInr: earning.amountInr,
-        colorMode: earning.colorMode,
-        copies: earning.copies,
-      });
-    }
-
     const printedMode = mode;
     const wasBatchAll = printModalIsBatchAll;
     const remainingActiveAfterThis = (
@@ -1170,6 +1278,28 @@ export default function App() {
       return photos.length > 0;
     });
 
+    // Snapshot billing details now; the Payment Confirmation modal opens ONLY after Windows print closes
+    const billSnapshot =
+      earning && shopAccount
+        ? (() => {
+            const bill = getBillForPrintModal(earning.colorMode, earning.copies);
+            return {
+              amountInr: earning.amountInr,
+              colorMode: earning.colorMode,
+              sheetCount: bill.sheetCount,
+              category: bill.category,
+              itemSummary: bill.summary,
+              customerName:
+                activeJobCustomerName || allottedSourceLabel || 'Walk-in Customer',
+              source: (activeJobCustomerName ? 'qr' : 'studio') as 'qr' | 'studio',
+              autoClearAfterPrint,
+              printedMode,
+              wasBatchAll,
+              remainingActiveAfterThis,
+            };
+          })()
+        : null;
+
     setPrintSheets(processedSheets);
     setPrintModalOpen(false);
     setPrintModalSheets(null);
@@ -1180,52 +1310,17 @@ export default function App() {
       if (cleaned) return;
       cleaned = true;
       setPrintSheets(null);
-      if (autoClearAfterPrint) {
-        if (wasBatchAll || remainingActiveAfterThis.length === 0) {
-          clearAllCustomerFiles();
-        } else {
-          // Section-by-section printing: clear ONLY the printed section and jump to next ready section!
-          clearSingleModeFiles(printedMode);
-          setMode(remainingActiveAfterThis[0]);
-        }
+      if (billSnapshot) {
+        setPendingPayment(billSnapshot);
       } else {
-        setPrintedModes((prev) =>
-          prev.includes(printedMode) ? prev : [...prev, printedMode]
-        );
+        finalizeAfterPrint({
+          autoClearAfterPrint,
+          printedMode,
+          wasBatchAll,
+          remainingActiveAfterThis,
+        });
       }
     };
-
-    const bridge = typeof window !== 'undefined' ? window.printprepDesktop : undefined;
-    const useSilentDirectPrint = Boolean(
-      targetPrinter?.silent && targetPrinter.deviceName && bridge?.printToDevice
-    );
-
-    if (useSilentDirectPrint) {
-      triggerBrowserPrint(async () => {
-        try {
-          const res = await bridge!.printToDevice!({
-            deviceName: targetPrinter!.deviceName,
-            silent: true,
-            color: targetPrinter!.color,
-          });
-          if (!res?.ok) {
-            const reason = String(res?.error || '').trim().toLowerCase();
-            if (reason === 'cancelled' || reason === 'print_cancelled') {
-              setPrintSheets(null);
-              return;
-            }
-            window.addEventListener('afterprint', cleanup, { once: true });
-            window.print();
-            return;
-          }
-          cleanup();
-        } catch {
-          window.addEventListener('afterprint', cleanup, { once: true });
-          window.print();
-        }
-      }, processedSheets.length);
-      return;
-    }
 
     // For system print options dialog (non-silent), invoke renderer window.print() directly
     // to avoid Electron WebContentsView first-click IPC dialog drops across all .exe versions.
@@ -1790,6 +1885,7 @@ export default function App() {
       const isBw = payload.printColor === 'bw';
       setActiveJobCustomerName(payload.customerName || null);
       setActiveJobPrintColor(isBw ? 'bw' : 'color');
+      setActiveJobHasExplicitColor(true);
       setActiveJobCopies(Math.max(1, payload.copies || 1));
 
       // Explicit single-tab override if user clicked ID / Passport / PDF / Excel / Photo pill
@@ -2505,7 +2601,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleDownloadPdf}
-                disabled={preparedSheets.length === 0 || exporting}
+                disabled={
+                  (mode === 'pdf' ? !hasPdf : preparedSheets.length === 0) ||
+                  exporting ||
+                  building
+                }
                 className="flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-700/20 transition-all hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none whitespace-nowrap shrink-0"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -3130,6 +3230,28 @@ export default function App() {
                 exporting={exporting}
                 activeModesCount={activeModesCount}
                 t={t}
+                previewSkipped={mode === 'pdf'}
+                pdfSummary={
+                  mode === 'pdf'
+                    ? {
+                        docCount: pdfDocs.length,
+                        selectedPages: selectedPdfCount,
+                        totalPages: pdfDocs.reduce(
+                          (sum, d) => sum + d.pages.length,
+                          0
+                        ),
+                        pagesPerSheet: pdfSettings.pagesPerSheet,
+                        filterLabel:
+                          pdfSettings.filter === 'xerox-bw'
+                            ? t.toneBw
+                            : pdfSettings.filter === 'auto-color'
+                            ? t.toneAutoColor
+                            : pdfSettings.filter === 'enhanced'
+                            ? t.toneEnhanced
+                            : t.toneOriginal,
+                      }
+                    : null
+                }
                 onChangePaperSize={(sz) => {
                   if (mode === 'passport') {
                     setPassportSettings((prev) => ({ ...prev, sheetSize: sz }));
@@ -3139,8 +3261,8 @@ export default function App() {
                     setPaperSize(sz);
                   }
                 }}
-                onDownloadPdf={handleDownloadPdf}
-                onPrint={handleOpenPrintCenter}
+                onDownloadPdf={() => void handleDownloadPdf()}
+                onPrint={() => void handleOpenPrintCenter()}
                 onPrintAllActive={() => void handlePrintAllActiveModes()}
                 onOpenBatchExport={() => setBatchExportOpen(true)}
               />
@@ -3207,20 +3329,16 @@ export default function App() {
               ? t.clearSectionOnlyLabel
               : undefined
           }
-          initialColorMode={activeJobPrintColor}
+          initialColorMode={
+            activeJobHasExplicitColor
+              ? activeJobPrintColor
+              : mode === 'passport' || mode === 'photos'
+              ? 'color'
+              : 'bw'
+          }
           initialCopies={activeJobCopies}
           calculateBill={getBillForPrintModal}
-          onConfirmBillOnly={saveBillEarning}
           t={t}
-          onChangePaperSize={(sz) => {
-            if (mode === 'passport') {
-              setPassportSettings((prev) => ({ ...prev, sheetSize: sz }));
-            } else if (mode === 'photos') {
-              setPhotoSettings((prev) => ({ ...prev, sheetSize: sz }));
-            } else {
-              setPaperSize(sz);
-            }
-          }}
           onExecutePrint={handleExecutePrint}
           onDownloadConfiguredPdf={async (processed) => {
             await downloadPdfFromSheets(processed);
@@ -3230,6 +3348,20 @@ export default function App() {
             setPrintModalSheets(null);
             setPrintModalIsBatchAll(false);
           }}
+        />
+      )}
+
+      {pendingPayment && (
+        <PaymentConfirmModal
+          summary={pendingPayment.itemSummary}
+          colorMode={pendingPayment.colorMode}
+          initialAmountInr={pendingPayment.amountInr}
+          isSaving={savingPendingPayment}
+          t={t}
+          onConfirm={(finalAmt, shouldSave) =>
+            void handleConfirmPendingPayment(finalAmt, shouldSave)
+          }
+          onSkip={handleSkipPendingPayment}
         />
       )}
 

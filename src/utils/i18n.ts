@@ -140,6 +140,22 @@ export interface Translations {
   pageOf: string;
   zoomFit: string;
   zoomLarge: string;
+  pdfFastModeTitle: string;
+  pdfFastModeDesc: string;
+  pdfFastModeEmptyDesc: string;
+  pdfSummaryFilesLabel: string;
+  pdfSummarySelectedPagesLabel: string;
+  pdfSummaryEstSheetsLabel: string;
+  simplePrintTitle: string;
+  simplePrintSubtitle: string;
+  openPrintWindowBtn: string;
+  printQuickPaperHint: string;
+  paymentConfirmTitle: string;
+  paymentConfirmSubtitle: string;
+  paymentReceivedCheck: string;
+  paymentFinalAmountLabel: string;
+  paymentOkBtn: string;
+  paymentSkipBtn: string;
   // Print Center Modal
   printCenterTitle: string;
   printCenterSubtitle: string;
@@ -554,6 +570,22 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     pageOf: 'பக்கம்',
     zoomFit: 'முழு தாள்',
     zoomLarge: 'பெரிதாக்கு',
+    pdfFastModeTitle: 'PDF பிரிண்ட் தயார் (வேக முறை)',
+    pdfFastModeDesc: 'வேகமாக வேலை செய்ய PDF பிரிவியூ நீக்கப்பட்டுள்ளது. "பிரிண்ட்" அல்லது "PDF பதிவிறக்கு" அழுத்தும்போது முழுத் தெளிவுடன் தாள்கள் நேரடியாகத் தயாராகும்.',
+    pdfFastModeEmptyDesc: 'இடதுபுறத்தில் PDF கோப்பைப் பதிவேற்றவும். வேகமாகச் செயல்பட PDF பிரிவியூ தவிர்க்கப்பட்டுள்ளது.',
+    pdfSummaryFilesLabel: 'PDF கோப்புகள்',
+    pdfSummarySelectedPagesLabel: 'தேர்ந்தெடுத்த பக்கங்கள்',
+    pdfSummaryEstSheetsLabel: 'தாள்கள் (மதிப்பீடு)',
+    simplePrintTitle: 'பிரிண்ட் உறுதி செய்',
+    simplePrintSubtitle: 'கலர் / B&W மற்றும் தொகையைச் சரிபார்க்கவும் — பிரிண்டர் & காப்பீஸ் Windows விண்டோவில் தேர்வு செய்யலாம்',
+    openPrintWindowBtn: 'பிரிண்ட் (Windows)',
+    printQuickPaperHint: 'தாள்',
+    paymentConfirmTitle: 'பணம் வாங்கிட்டீங்களா?',
+    paymentConfirmSubtitle: 'பிரிண்ட் முடிந்தது! தொகையைச் சரிபார்த்து OK அழுத்தினால் இன்றைய வருமானத்தில் சேரும்.',
+    paymentReceivedCheck: 'பணம் வாங்கிட்டேன் — வருமானத்தில் சேர்',
+    paymentFinalAmountLabel: 'இறுதி தொகை (₹)',
+    paymentOkBtn: 'ஓகே (சேர்)',
+    paymentSkipBtn: 'தவிர்',
     printCenterTitle: 'பிரிண்டர் & பிரிண்ட் செட்டிங்ஸ்',
     printCenterSubtitle: 'உங்கள் கணினி/மொபைலில் இணைக்கப்பட்ட அனைத்து பிரிண்டர்களுக்கும் அனுப்பவும்',
     selectPrinterLabel: 'பிரிண்டர் / சாதனம் தேர்வு',
@@ -970,6 +1002,22 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     pageOf: 'Page',
     zoomFit: 'Fit Sheet',
     zoomLarge: 'Zoom In',
+    pdfFastModeTitle: 'PDF Print Ready (Fast Mode)',
+    pdfFastModeDesc: 'Live preview is skipped in PDF mode for faster speed. Full-quality sheets are generated directly when you click Print or Download PDF.',
+    pdfFastModeEmptyDesc: 'Upload a PDF on the left. Live preview is skipped in PDF mode for faster speed.',
+    pdfSummaryFilesLabel: 'PDF Files',
+    pdfSummarySelectedPagesLabel: 'Selected Pages',
+    pdfSummaryEstSheetsLabel: 'Est. Sheets',
+    simplePrintTitle: 'Confirm Print',
+    simplePrintSubtitle: 'Pick Color or B&W and verify amount — select printer & copies in the Windows print window',
+    openPrintWindowBtn: 'Print (Windows)',
+    printQuickPaperHint: 'Sheet',
+    paymentConfirmTitle: 'Payment Received?',
+    paymentConfirmSubtitle: 'Print window closed! Check the final amount and press OK to save it to today’s earnings.',
+    paymentReceivedCheck: 'Payment received — add to earnings',
+    paymentFinalAmountLabel: 'Final Amount (₹)',
+    paymentOkBtn: 'OK (Save)',
+    paymentSkipBtn: 'Skip',
     printCenterTitle: 'Printer Devices & Print Settings',
     printCenterSubtitle: 'Configure print settings and send directly to any connected printer',
     selectPrinterLabel: 'Select Printer / Device',

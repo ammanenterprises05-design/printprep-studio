@@ -39,7 +39,12 @@ let mainWindow = null;
 let whatsappView = null;
 let printprepView = null;
 let whatsappVisible = true;
-let splitRatio = 0.38;
+let splitRatio = 0.3;
+let waAutoFit = true;
+let waManualZoom = 0.52;
+let lastAppliedWaWidth = 0;
+let lastAppliedWaZoom = 0;
+const WA_TARGET_VIRTUAL_WIDTH = 880;
 let currentAppUrl = FALLBACK_DEFAULT_URL;
 let isShowingConnectPage = false;
 
@@ -112,6 +117,44 @@ function inferMimeType(filePath, itemMime) {
   return MIME_BY_EXT[ext] || 'application/octet-stream';
 }
 
+function computeWhatsAppZoom(waWidth) {
+  if (!waAutoFit) {
+    return Math.max(0.36, Math.min(1.0, waManualZoom));
+  }
+  const safeWidth = Math.max(300, waWidth);
+  const raw = safeWidth / WA_TARGET_VIRTUAL_WIDTH;
+  return Math.round(Math.max(0.36, Math.min(1.0, raw)) * 100) / 100;
+}
+
+function applyWhatsAppZoom(waWidth, force = false) {
+  if (!whatsappView || whatsappView.webContents.isDestroyed()) return;
+  const targetWidth = waWidth || lastAppliedWaWidth || 420;
+  lastAppliedWaWidth = targetWidth;
+  const nextZoom = computeWhatsAppZoom(targetWidth);
+  if (!force && Math.abs(nextZoom - lastAppliedWaZoom) < 0.01) return;
+  lastAppliedWaZoom = nextZoom;
+  try {
+    whatsappView.webContents.setZoomFactor(nextZoom);
+  } catch {
+    // Ignore zoom errors before page initialization
+  }
+}
+
+function injectWhatsAppCompactCss() {
+  if (!whatsappView || whatsappView.webContents.isDestroyed()) return;
+  void whatsappView.webContents
+    .insertCSS(
+      `
+      html, body, #app, #app > div {
+        min-width: 0 !important;
+        max-width: 100vw !important;
+        overflow-x: hidden !important;
+      }
+    `
+    )
+    .catch(() => {});
+}
+
 function layoutViews() {
   if (!mainWindow || !whatsappView || !printprepView) return;
   const { width, height } = mainWindow.getContentBounds();
@@ -120,6 +163,7 @@ function layoutViews() {
     whatsappView.setVisible(true);
     whatsappView.setBounds({ x: 0, y: 0, width: waWidth, height });
     printprepView.setBounds({ x: waWidth, y: 0, width: width - waWidth, height });
+    applyWhatsAppZoom(waWidth);
   } else {
     whatsappView.setVisible(false);
     printprepView.setBounds({ x: 0, y: 0, width, height });
@@ -191,6 +235,65 @@ function buildAppMenu() {
               click: () => {
                 splitRatio = 0.5;
                 setWhatsAppVisible(true);
+              },
+            },
+          ],
+        },
+        {
+          label: 'WhatsApp Zoom (Fit View)',
+          submenu: [
+            {
+              label: 'Auto-Fit Both Sides (Recommended)',
+              type: 'radio',
+              checked: waAutoFit,
+              click: () => {
+                waAutoFit = true;
+                applyWhatsAppZoom(lastAppliedWaWidth, true);
+                buildAppMenu();
+              },
+            },
+            {
+              label: 'Compact Fit (45%)',
+              type: 'radio',
+              checked: !waAutoFit && Math.abs(waManualZoom - 0.45) < 0.01,
+              click: () => {
+                waAutoFit = false;
+                waManualZoom = 0.45;
+                applyWhatsAppZoom(lastAppliedWaWidth, true);
+                buildAppMenu();
+              },
+            },
+            {
+              label: 'Small Fit (55%)',
+              type: 'radio',
+              checked: !waAutoFit && Math.abs(waManualZoom - 0.55) < 0.01,
+              click: () => {
+                waAutoFit = false;
+                waManualZoom = 0.55;
+                applyWhatsAppZoom(lastAppliedWaWidth, true);
+                buildAppMenu();
+              },
+            },
+            {
+              label: 'Medium Fit (70%)',
+              type: 'radio',
+              checked: !waAutoFit && Math.abs(waManualZoom - 0.7) < 0.01,
+              click: () => {
+                waAutoFit = false;
+                waManualZoom = 0.7;
+                applyWhatsAppZoom(lastAppliedWaWidth, true);
+                buildAppMenu();
+              },
+            },
+            {
+              label: 'Full Size (100% Single Pane)',
+              type: 'radio',
+              checked: !waAutoFit && Math.abs(waManualZoom - 1.0) < 0.01,
+              click: () => {
+                waAutoFit = false;
+                waManualZoom = 1.0;
+                applyWhatsAppZoom(lastAppliedWaWidth, true);
+                buildAppMenu();
               },
             },
           ],
@@ -269,6 +372,19 @@ function createMainWindow() {
 
   mainWindow.contentView.addChildView(whatsappView);
   mainWindow.contentView.addChildView(printprepView);
+
+  // Keep WhatsApp Web zoomed to fit both contact list & chat/files pane inside the narrow split pane
+  whatsappView.webContents.on('dom-ready', () => {
+    applyWhatsAppZoom(lastAppliedWaWidth, true);
+    injectWhatsAppCompactCss();
+  });
+  whatsappView.webContents.on('did-finish-load', () => {
+    applyWhatsAppZoom(lastAppliedWaWidth, true);
+    injectWhatsAppCompactCss();
+  });
+  whatsappView.webContents.on('did-navigate-in-page', () => {
+    applyWhatsAppZoom(lastAppliedWaWidth, true);
+  });
 
   // Detect HTTP 404/500 or network failure on PrintPrep pane and show setup page instead of blank screen
   printprepView.webContents.on('did-navigate', (_event, url, httpResponseCode) => {
