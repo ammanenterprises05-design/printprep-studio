@@ -415,7 +415,7 @@ function applyCanvasToneFilter(
     ctx.putImageData(imgData, 0, 0);
     return;
   }
-  const contrast = filter === 'xerox-bw' ? 42 : 24;
+  const contrast = filter === 'xerox-bw' ? 52 : 28;
   const factor = (259 * (contrast + 255)) / (255 * (259 - contrast));
   for (let i = 0; i < d.length; i += 4) {
     let r = d[i];
@@ -423,11 +423,19 @@ function applyCanvasToneFilter(
     let b = d[i + 2];
     if (filter === 'xerox-bw') {
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = g = b = lum;
+      // Keep paper pure white while deepening dark text/strokes so prints never look faded
+      const sharpened =
+        lum > 232
+          ? 255
+          : lum < 165
+          ? Math.max(0, Math.round(lum * 0.58))
+          : Math.max(0, Math.min(255, Math.round(factor * (lum - 128) + 122)));
+      d[i] = d[i + 1] = d[i + 2] = sharpened;
+    } else {
+      d[i] = Math.max(0, Math.min(255, Math.round(factor * (r - 128) + 124)));
+      d[i + 1] = Math.max(0, Math.min(255, Math.round(factor * (g - 128) + 124)));
+      d[i + 2] = Math.max(0, Math.min(255, Math.round(factor * (b - 128) + 124)));
     }
-    d[i] = Math.max(0, Math.min(255, factor * (r - 128) + 128 + 8));
-    d[i + 1] = Math.max(0, Math.min(255, factor * (g - 128) + 128 + 8));
-    d[i + 2] = Math.max(0, Math.min(255, factor * (b - 128) + 128 + 8));
   }
   ctx.putImageData(imgData, 0, 0);
 }
@@ -440,7 +448,7 @@ export async function buildMultiPdfA4Sheets(
   const renderedCanvases: HTMLCanvasElement[] = [];
   const resScale = paperSize === 'A3' ? 1.35 : 1;
   const targetRes = Math.round(
-    (settings.pagesPerSheet === 1 ? 1550 : settings.pagesPerSheet === 2 ? 1150 : 850) *
+    (settings.pagesPerSheet === 1 ? 2250 : settings.pagesPerSheet === 2 ? 1650 : 1200) *
       resScale
   );
 
@@ -459,7 +467,7 @@ export async function buildMultiPdfA4Sheets(
         try {
           const vp1 = page.getViewport({ scale: 1, rotation: item.rotation });
           const scale = Math.min(
-            2.6,
+            3.5,
             targetRes / Math.max(1, Math.max(vp1.width, vp1.height))
           );
           const { canvas: rawCanvas } = await renderPdfPageToWhiteCanvas(
@@ -512,6 +520,8 @@ export async function buildMultiPdfA4Sheets(
     sheetCanvas.width = sheetW;
     sheetCanvas.height = sheetH;
     const ctx = sheetCanvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, sheetW, sheetH);
 
@@ -543,7 +553,7 @@ export async function buildMultiPdfA4Sheets(
 
       ctx.drawImage(srcCanvas, dx, dy, dw, dh);
       if (settings.showBorders) {
-        ctx.strokeStyle = '#cbd5e1';
+        ctx.strokeStyle = '#94a3b8';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(dx, dy, dw, dh);
       }
@@ -552,7 +562,10 @@ export async function buildMultiPdfA4Sheets(
     sheets.push({
       id: `pdf-${paperSize.toLowerCase()}-${sheets.length + 1}`,
       label: `PDF Sheet ${sheets.length + 1}`,
-      dataUrl: sheetCanvas.toDataURL('image/jpeg', 0.93),
+      dataUrl:
+        settings.filter === 'xerox-bw'
+          ? sheetCanvas.toDataURL('image/png')
+          : sheetCanvas.toDataURL('image/jpeg', 0.97),
       orientation: isLandscape ? 'landscape' : 'portrait',
       paperSize,
     });
@@ -1506,6 +1519,8 @@ export async function prepareSheetsForPrint(
     canvas.width = img.width;
     canvas.height = img.height;
     const ctx = canvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -1518,13 +1533,12 @@ export async function prepareSheetsForPrint(
 
     if (options.colorMode === 'bw') {
       if (isExcelSheet) {
-        // Pure crisp grayscale for Excel without +8 brightness wash so text & gridlines stay jet-black
+        // Pure crisp grayscale for Excel without brightness wash so text & gridlines stay jet-black
         const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
           const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          // Deepen dark strokes/text cleanly while keeping paper pure white
-          const sharpened = lum < 185 ? Math.max(0, lum * 0.65) : lum > 235 ? 255 : lum;
+          const sharpened = lum < 195 ? Math.max(0, Math.round(lum * 0.5)) : lum > 235 ? 255 : lum;
           d[i] = d[i + 1] = d[i + 2] = sharpened;
         }
         ctx.putImageData(imgData, 0, 0);
@@ -1535,9 +1549,10 @@ export async function prepareSheetsForPrint(
 
     transformed.push({
       ...sheet,
-      dataUrl: isExcelSheet
-        ? canvas.toDataURL('image/png')
-        : canvas.toDataURL('image/jpeg', 0.94),
+      dataUrl:
+        isExcelSheet || options.colorMode === 'bw'
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', 0.97),
     });
   }
 

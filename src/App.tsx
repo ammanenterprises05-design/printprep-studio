@@ -1196,22 +1196,24 @@ export default function App() {
     };
 
     const bridge = typeof window !== 'undefined' ? window.printprepDesktop : undefined;
-    if (targetPrinter && bridge?.printToDevice) {
+    const useSilentDirectPrint = Boolean(
+      targetPrinter?.silent && targetPrinter.deviceName && bridge?.printToDevice
+    );
+
+    if (useSilentDirectPrint) {
       triggerBrowserPrint(async () => {
         try {
-          const res = await bridge.printToDevice!({
-            deviceName: targetPrinter.deviceName,
-            silent: targetPrinter.silent,
-            color: targetPrinter.color,
+          const res = await bridge!.printToDevice!({
+            deviceName: targetPrinter!.deviceName,
+            silent: true,
+            color: targetPrinter!.color,
           });
           if (!res?.ok) {
             const reason = String(res?.error || '').trim().toLowerCase();
-            // User explicitly cancelled the native print dialog -> keep customer files safely
             if (reason === 'cancelled' || reason === 'print_cancelled') {
               setPrintSheets(null);
               return;
             }
-            // Any other failure (including empty reason on first Windows call) falls back to browser print dialog
             window.addEventListener('afterprint', cleanup, { once: true });
             window.print();
             return;
@@ -1225,8 +1227,38 @@ export default function App() {
       return;
     }
 
-    window.addEventListener('afterprint', cleanup, { once: true });
-    triggerBrowserPrint(undefined, processedSheets.length);
+    // For system print options dialog (non-silent), invoke renderer window.print() directly
+    // to avoid Electron WebContentsView first-click IPC dialog drops across all .exe versions.
+    triggerBrowserPrint(() => {
+      let beforePrintSeen = false;
+      const onBeforePrint = () => {
+        beforePrintSeen = true;
+      };
+      window.addEventListener('beforeprint', onBeforePrint, { once: true });
+      window.addEventListener('afterprint', cleanup, { once: true });
+      const startedAt = Date.now();
+      try {
+        window.focus();
+      } catch {
+        // Ignore focus restriction
+      }
+      window.print();
+      const elapsed = Date.now() - startedAt;
+      if (!beforePrintSeen && elapsed < 120) {
+        window.setTimeout(() => {
+          window.removeEventListener('beforeprint', onBeforePrint);
+          if (cleaned || beforePrintSeen) return;
+          try {
+            window.focus();
+          } catch {
+            // Ignore focus restriction
+          }
+          window.print();
+        }, 180);
+      } else {
+        window.removeEventListener('beforeprint', onBeforePrint);
+      }
+    }, processedSheets.length);
   };
 
   const triggerBrowserPrint = (

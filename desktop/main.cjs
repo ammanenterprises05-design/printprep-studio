@@ -881,6 +881,7 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
       silent,
       printBackground: true,
       color,
+      dpi: { horizontal: 300, vertical: 300 },
       margins: { marginType: 'none' },
     };
     if (deviceName) {
@@ -889,19 +890,22 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
 
     let result = await runElectronPrintAttempt(printOptions);
 
-    // First-call Windows/Electron recovery: if the dialog failed immediately or rejected deviceName, retry once without deviceName
-    if (!result.ok && !silent && result.error !== 'CANCELLED') {
+    // Retry once without explicit dpi/deviceName if driver rejected them on first call
+    if (!result.ok && result.error !== 'CANCELLED') {
       await new Promise((r) => setTimeout(r, 180));
       if (!printprepView || printprepView.webContents.isDestroyed()) {
         return { ok: false, error: 'WINDOW_NOT_READY' };
       }
       printprepView.webContents.focus();
       const fallbackOpts = {
-        silent: false,
+        silent: silent && Boolean(deviceName),
         printBackground: true,
         color,
         margins: { marginType: 'none' },
       };
+      if (silent && deviceName) {
+        fallbackOpts.deviceName = deviceName;
+      }
       result = await runElectronPrintAttempt(fallbackOpts);
     }
 
