@@ -1053,43 +1053,100 @@ function decodePayloadBuffer(payload) {
   return null;
 }
 
-function convertWithMsWord(inPath, outPath) {
+function isPasswordProtectedDocxBuffer(buf, ext) {
+  if (ext !== '.docx' || !buf || buf.byteLength < 8) return false;
+  // Encrypted .docx uses OLE2 Compound File header (D0 CF 11 E0 A1 B1 1A E1) instead of ZIP (50 4B 03 04)
+  return (
+    buf[0] === 0xd0 &&
+    buf[1] === 0xcf &&
+    buf[2] === 0x11 &&
+    buf[3] === 0xe0 &&
+    buf[4] === 0xa1 &&
+    buf[5] === 0xb1 &&
+    buf[6] === 0x1a &&
+    buf[7] === 0xe1
+  );
+}
+
+function resolvePowerShellBinary() {
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const full = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    if (fs.existsSync(full)) return full;
+  }
+  return 'powershell.exe';
+}
+
+function convertWithMsWord(inPath, outPath, scriptPath) {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
       resolve({ ok: false, error: 'WORD_NOT_FOUND', message: 'Not Windows' });
       return;
     }
 
-    const psScript = [
+    const psLines = [
       "$ErrorActionPreference = 'Stop'",
       '$word = $null',
       '$doc = $null',
       'try {',
       '  $inFile = $env:PP_IN_FILE',
       '  $outFile = $env:PP_OUT_PDF',
+      '  try { Unblock-File -LiteralPath $inFile -ErrorAction SilentlyContinue } catch {}',
       '  $word = New-Object -ComObject Word.Application',
       '  $word.Visible = $false',
       '  $word.DisplayAlerts = 0',
-      '  $word.AutomationSecurity = 3',
-      "  $doc = $word.Documents.Open($inFile, $false, $true, $false, '__printprep_no_password__')",
-      '  $doc.ExportAsFixedFormat($outFile, 17)',
+      '  try { $word.AutomationSecurity = 3 } catch {}',
+      '  $doc = $word.Documents.Open($inFile, $false, $true, $false)',
+      '  $saved = $false',
+      '  try {',
+      '    $doc.ExportAsFixedFormat($outFile, 17)',
+      '    $saved = Test-Path -LiteralPath $outFile',
+      '  } catch {',
+      '    $saved = $false',
+      '  }',
+      '  if (-not $saved) {',
+      '    $outObj = [string]$outFile',
+      '    $fmtPdf = 17',
+      '    try {',
+      '      $doc.SaveAs2([ref]$outObj, [ref]$fmtPdf)',
+      '      $saved = Test-Path -LiteralPath $outFile',
+      '    } catch {',
+      '      $doc.SaveAs([ref]$outObj, [ref]$fmtPdf)',
+      '      $saved = Test-Path -LiteralPath $outFile',
+      '    }',
+      '  }',
+      '  if (-not $saved) {',
+      "    throw 'PDF output file was not created by MS Word'",
+      '  }',
       '} finally {',
       '  if ($null -ne $doc) {',
-      '    try { $doc.Close([ref]0) | Out-Null } catch { try { $doc.Close(0) | Out-Null } catch {} }',
+      '    try { $doc.Close(0) | Out-Null } catch { try { $doc.Close([ref]0) | Out-Null } catch {} }',
       '    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } catch {}',
       '  }',
       '  if ($null -ne $word) {',
-      '    try { $word.Quit([ref]0) | Out-Null } catch { try { $word.Quit(0) | Out-Null } catch {} }',
+      '    try { $word.Quit(0) | Out-Null } catch { try { $word.Quit([ref]0) | Out-Null } catch {} }',
       '    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) } catch {}',
       '  }',
       '  [GC]::Collect()',
       '  [GC]::WaitForPendingFinalizers()',
       '}',
-    ].join('; ');
+    ].join('\r\n');
 
+    try {
+      fs.writeFileSync(scriptPath, psLines, 'utf8');
+    } catch (writeErr) {
+      resolve({
+        ok: false,
+        error: 'WORD_CONVERT_FAILED',
+        message: writeErr instanceof Error ? writeErr.message.slice(0, 200) : 'Script write error',
+      });
+      return;
+    }
+
+    const psBin = resolvePowerShellBinary();
     execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      psBin,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
       {
         env: { ...process.env, PP_IN_FILE: inPath, PP_OUT_PDF: outPath },
         timeout: 60_000,
@@ -1099,15 +1156,15 @@ function convertWithMsWord(inPath, outPath) {
       (err, _stdout, stderr) => {
         if (err) {
           const msg = `${stderr || ''} ${err.message || ''}`.trim();
-          if (/password/i.test(msg)) {
-            resolve({ ok: false, error: 'WORD_PASSWORD_PROTECTED', message: msg.slice(0, 200) });
+          if (/password|encrypted/i.test(msg)) {
+            resolve({ ok: false, error: 'WORD_PASSWORD_PROTECTED', message: msg.slice(0, 220) });
             return;
           }
-          if (/Retrieving the COM class factory|80040154|Cannot create ActiveX/i.test(msg)) {
-            resolve({ ok: false, error: 'WORD_NOT_FOUND', message: msg.slice(0, 200) });
+          if (/Retrieving the COM class factory|80040154|Cannot create ActiveX|Invalid class string/i.test(msg)) {
+            resolve({ ok: false, error: 'WORD_NOT_FOUND', message: msg.slice(0, 220) });
             return;
           }
-          resolve({ ok: false, error: 'WORD_CONVERT_FAILED', message: msg.slice(0, 200) });
+          resolve({ ok: false, error: 'WORD_CONVERT_FAILED', message: msg.slice(0, 220) });
           return;
         }
         if (!fs.existsSync(outPath)) {
@@ -1173,17 +1230,22 @@ ipcMain.handle('printprep:convert-word-to-pdf', async (_event, payload) => {
 
   const origName = String((payload && payload.fileName) || 'document.docx');
   const ext = sanitizeWordExt(origName);
+  if (isPasswordProtectedDocxBuffer(rawBuffer, ext)) {
+    return { ok: false, error: 'WORD_PASSWORD_PROTECTED', message: 'Encrypted Word document' };
+  }
+
   const baseTitle = path.basename(origName, path.extname(origName)).trim() || 'document';
   const tempDir = path.join(os.tmpdir(), 'printprep-word');
   const token = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   const inPath = path.join(tempDir, `job-${token}${ext}`);
   const outPath = path.join(tempDir, `job-${token}.pdf`);
+  const scriptPath = path.join(tempDir, `job-${token}.ps1`);
 
   try {
     await fs.promises.mkdir(tempDir, { recursive: true });
     await fs.promises.writeFile(inPath, rawBuffer);
 
-    let conv = await convertWithMsWord(inPath, outPath);
+    let conv = await convertWithMsWord(inPath, outPath, scriptPath);
     if (!conv.ok && conv.error !== 'WORD_PASSWORD_PROTECTED') {
       const fallback = await convertWithLibreOffice(inPath, tempDir, outPath);
       if (fallback.ok) {
@@ -1220,6 +1282,7 @@ ipcMain.handle('printprep:convert-word-to-pdf', async (_event, payload) => {
     await Promise.allSettled([
       fs.promises.unlink(inPath),
       fs.promises.unlink(outPath),
+      fs.promises.unlink(scriptPath),
     ]);
   }
 });

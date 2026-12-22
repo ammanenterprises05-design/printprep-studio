@@ -1782,10 +1782,11 @@ export default function App() {
             bytesBase64,
           });
           if (opened.ok) {
+            const reason = res.message ? ` (${res.message.slice(0, 90)})` : '';
             notices.push(
               lang === 'ta'
-                ? `${entry.name}: MS Word-இல் திறக்கப்பட்டுள்ளது. அங்கே பிரிண்ட் கொடுக்கவும்.`
-                : `${entry.name}: Opened in MS Word for direct printing.`
+                ? `${entry.name}: PDF மாற்ற முடியவில்லை — MS Word-இல் திறக்கப்பட்டுள்ளது.${reason}`
+                : `${entry.name}: Could not auto-convert — opened in MS Word.${reason}`
             );
             continue;
           }
@@ -1794,19 +1795,28 @@ export default function App() {
         triggerWordDownloadFallback(entry.name, entry.mimeType, entry.bytes);
         notices.push(
           lang === 'ta'
-            ? `${entry.name}: MS Word கிடைக்கவில்லை. டவுன்லோட் செய்யப்பட்டது — Word-இல் திறந்து பிரிண்ட் கொடுக்கவும்.`
-            : `${entry.name}: MS Word not found. Downloaded — open in Word to print.`
+            ? `${entry.name}: MS Word கிடைக்கவில்லை. டவுன்லோட் செய்யப்பட்டது — Word-இல் திறந்து பிரிண்ட் கொடுக்கவும்.${res.message ? ` (${res.message.slice(0, 80)})` : ''}`
+            : `${entry.name}: MS Word not found. Downloaded — open in Word to print.${res.message ? ` (${res.message.slice(0, 80)})` : ''}`
         );
         continue;
       }
 
-      // Plain browser mode: download Word file cleanly with clear message
+      // Old Desktop .exe without Word bridge OR plain browser mode
       triggerWordDownloadFallback(entry.name, entry.mimeType, entry.bytes);
-      notices.push(
-        lang === 'ta'
-          ? `${entry.name}: டவுன்லோட் செய்யப்பட்டது — MS Word-இல் திறந்து பிரிண்ட் கொடுக்கவும். (Desktop .exe v1.3.4 தானாக PDF-ஆக மாற்றும்)`
-          : `${entry.name}: Downloaded — open in MS Word to print. (Desktop .exe v1.3.4 auto-converts to PDF)`
-      );
+      if (bridge?.isDesktop) {
+        const ver = bridge.appVersion ? `v${bridge.appVersion}` : 'old';
+        notices.push(
+          lang === 'ta'
+            ? `${entry.name}: நீங்கள் பழைய .exe (${ver}) பயன்படுத்துகிறீர்கள்! புதிய .exe v1.3.6 இன்ஸ்டால் செய்தால் Word தானாக PDF-ஆக மாறும். இப்போது டவுன்லோட் செய்யப்பட்டது.`
+            : `${entry.name}: Outdated desktop .exe (${ver})! Install v1.3.6 to auto-convert Word → PDF. Downloaded for now.`
+        );
+      } else {
+        notices.push(
+          lang === 'ta'
+            ? `${entry.name}: டவுன்லோட் செய்யப்பட்டது — MS Word-இல் திறந்து பிரிண்ட் கொடுக்கவும். (Desktop .exe v1.3.6 தானாக PDF-ஆக மாற்றும்)`
+            : `${entry.name}: Downloaded — open in MS Word to print. (Desktop .exe v1.3.6 auto-converts to PDF)`
+        );
+      }
     }
 
     return { docs, notices };
