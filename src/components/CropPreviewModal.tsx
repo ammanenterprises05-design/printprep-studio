@@ -78,9 +78,11 @@ export const CropPreviewModal: React.FC<CropPreviewModalProps> = ({
     crop: { ...initialTransform.crop },
     corners: initialTransform.corners
       ? ([...initialTransform.corners.map((p) => ({ ...p }))] as QuadCorners)
-      : rectToQuad(initialTransform.crop),
+      : undefined,
   }));
-  const [cropMode, setCropMode] = useState<'quad' | 'rect'>('quad');
+  const [cropMode, setCropMode] = useState<'quad' | 'rect'>(() =>
+    initialTransform.corners ? 'quad' : 'rect'
+  );
   const [ratioPreset, setRatioPreset] = useState<RatioPreset>('free');
   const [rotatedPreviewUrl, setRotatedPreviewUrl] = useState<string>(sourceDataUrl);
   const [stageAspect, setStageAspect] = useState<number>(1.5);
@@ -312,11 +314,11 @@ export const CropPreviewModal: React.FC<CropPreviewModalProps> = ({
 
   const handleReset = () => {
     const fullRect: CropRect = { x: 0, y: 0, width: 1, height: 1 };
-    setCropMode('quad');
+    setCropMode('rect');
     setRatioPreset('free');
     setTransform({
       crop: fullRect,
-      corners: rectToQuad(fullRect),
+      corners: undefined,
       rotation: 0,
       tilt: 0,
       filter: 'original',
@@ -353,20 +355,8 @@ export const CropPreviewModal: React.FC<CropPreviewModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Mode Toggle: 4-Corner Straighten (Default) then Box Crop */}
+            {/* Mode Toggle: Box Crop (Default) then 4-Corner Straighten */}
             <div className="flex rounded-lg bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => switchCropMode('quad')}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  cropMode === 'quad'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-                <span>{t.cropMode4Corner}</span>
-              </button>
               <button
                 type="button"
                 onClick={() => switchCropMode('rect')}
@@ -378,6 +368,18 @@ export const CropPreviewModal: React.FC<CropPreviewModalProps> = ({
               >
                 <Square className="h-3.5 w-3.5" />
                 <span>{t.cropModeRect}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchCropMode('quad')}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  cropMode === 'quad'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span>{t.cropMode4Corner}</span>
               </button>
             </div>
 

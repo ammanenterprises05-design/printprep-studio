@@ -1483,6 +1483,25 @@ export default function App() {
   const hasExcel = Boolean(activeExcelSheet && activeExcelSheet.rows.length > 0);
   const hasPhotos = photos.length > 0;
 
+  // Guard against accidental scroll-refresh / Ctrl+R / tab close wiping open customer files
+  const hasLoadedCustomerFiles =
+    hasIdCard ||
+    hasPassport ||
+    pdfDocs.length > 0 ||
+    excelSheets.length > 0 ||
+    hasPhotos ||
+    pendingPdfUnlocks.length > 0;
+
+  useEffect(() => {
+    if (!hasLoadedCustomerFiles || customerRouteParams) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasLoadedCustomerFiles, customerRouteParams]);
+
   const activeModesList: ActiveModeSummary[] = [
     {
       modeKey: 'idcard',

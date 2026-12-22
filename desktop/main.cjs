@@ -8,6 +8,7 @@ const {
   Menu,
   WebContentsView,
   app,
+  dialog,
   ipcMain,
   session,
   shell,
@@ -310,7 +311,13 @@ function buildAppMenu() {
         {
           label: 'Reload PrintPrep Studio',
           accelerator: 'CmdOrCtrl+R',
-          click: () => loadPrintPrepUrl(currentAppUrl),
+          click: () => {
+            if (isShowingConnectPage) {
+              loadPrintPrepUrl(currentAppUrl);
+            } else {
+              printprepView?.webContents.reload();
+            }
+          },
         },
         {
           label: 'Reload WhatsApp Web',
@@ -409,6 +416,30 @@ function createMainWindow() {
 
   printprepView.webContents.on('render-process-gone', (_event, details) => {
     showConnectPage({ error: `Renderer stopped: ${details.reason}` });
+  });
+
+  // Honor beforeunload so accidental Ctrl+R / refresh cannot wipe open customer print files
+  printprepView.webContents.on('will-prevent-unload', (event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      buttons: ['Keep Files (Cancel)', 'Reload & Clear'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Open customer files',
+      message: 'Customer print files are still open in PrintPrep Studio.',
+      detail: 'Print or press Clear All first, otherwise reloading will clear them.',
+    });
+    if (choice === 1) {
+      event.preventDefault();
+    }
+  });
+
+  // Ignore stray mouse side back/forward buttons on the main window
+  mainWindow.on('app-command', (event, cmd) => {
+    if (cmd === 'browser-backward' || cmd === 'browser-forward') {
+      event.preventDefault();
+    }
   });
 
   // Intercept WhatsApp Web downloads and push supported files straight into PrintPrep Studio
