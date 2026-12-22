@@ -91,7 +91,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const added: PdfDocumentItem[] = [];
+      const pdfFiles: File[] = [];
       const wordFiles: File[] = [];
       const errors: string[] = [];
       for (const file of Array.from(fileList)) {
@@ -106,40 +106,50 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         }
         const isPdf =
           file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-        if (!isPdf) continue;
-        try {
-          const buf = await file.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
-          if (thumbs.length === 0) {
-            errors.push(formatPdfErr(new Error('PDF_INVALID_OR_CORRUPT'), file.name));
-            continue;
-          }
-          const id = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          added.push({
-            id,
-            fileName: file.name,
-            bytes,
-            pages: thumbs,
-            hasDigitalSignature,
-          });
-          setRangeTexts((prev) => ({
-            ...prev,
-            [id]: `1-${thumbs.length}`,
-          }));
-        } catch (err) {
-          const code = err instanceof Error ? err.message : '';
-          if (code === 'PDF_PASSWORD_PROTECTED' && onRequestPasswordUnlock) {
-            const buf = await file.arrayBuffer();
-            onRequestPasswordUnlock(file.name, new Uint8Array(buf));
-          } else {
-            errors.push(formatPdfErr(err, file.name));
-          }
+        if (isPdf) {
+          pdfFiles.push(file);
         }
       }
-      if (added.length > 0) {
-        onAddDocs(added);
+
+      const PDF_CONCURRENCY = 4;
+      for (let i = 0; i < pdfFiles.length; i += PDF_CONCURRENCY) {
+        const chunk = pdfFiles.slice(i, i + PDF_CONCURRENCY);
+        await Promise.all(
+          chunk.map(async (file) => {
+            const buf = await file.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            try {
+              const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
+              if (thumbs.length === 0) {
+                errors.push(formatPdfErr(new Error('PDF_INVALID_OR_CORRUPT'), file.name));
+                return;
+              }
+              const id = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+              setRangeTexts((prev) => ({
+                ...prev,
+                [id]: `1-${thumbs.length}`,
+              }));
+              onAddDocs([
+                {
+                  id,
+                  fileName: file.name,
+                  bytes,
+                  pages: thumbs,
+                  hasDigitalSignature,
+                },
+              ]);
+            } catch (err) {
+              const code = err instanceof Error ? err.message : '';
+              if (code === 'PDF_PASSWORD_PROTECTED' && onRequestPasswordUnlock) {
+                onRequestPasswordUnlock(file.name, bytes);
+              } else {
+                errors.push(formatPdfErr(err, file.name));
+              }
+            }
+          })
+        );
       }
+
       if (wordFiles.length > 0 && onImportWordFiles) {
         await onImportWordFiles(wordFiles);
       }

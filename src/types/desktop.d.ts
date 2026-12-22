@@ -7,6 +7,12 @@ export interface DesktopIncomingFile {
   source?: string;
 }
 
+export interface DesktopDownloadStartEvent {
+  name: string;
+  totalBytes?: number;
+  source?: string;
+}
+
 export interface DesktopPrinterInfo {
   name: string;
   displayName?: string;
@@ -59,6 +65,9 @@ export interface DesktopPdfOpenResult {
 export interface PrintPrepDesktopBridge {
   isDesktop: boolean;
   appVersion?: string;
+  onIncomingDownloadStart?: (
+    callback: (info: DesktopDownloadStartEvent) => void
+  ) => () => void;
   onIncomingFile: (callback: (file: DesktopIncomingFile) => void) => () => void;
   toggleWhatsApp: (show?: boolean) => Promise<boolean>;
   getWhatsAppVisible: () => Promise<boolean>;

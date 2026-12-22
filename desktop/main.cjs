@@ -97,9 +97,13 @@ function normalizeAppUrl(raw) {
   }
 }
 
+let cachedDownloadsDir = null;
+
 function getDownloadsDir() {
+  if (cachedDownloadsDir) return cachedDownloadsDir;
   const dir = path.join(app.getPath('downloads'), 'PrintPrep-WhatsApp');
   fs.mkdirSync(dir, { recursive: true });
+  cachedDownloadsDir = dir;
   return dir;
 }
 
@@ -364,6 +368,7 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -375,6 +380,7 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -449,20 +455,28 @@ function createMainWindow() {
     const savePath = getUniqueFilePath(downloadsDir, origName);
     item.setSavePath(savePath);
 
+    const baseName = path.basename(savePath);
+    const isSupported = SUPPORTED_EXT_RE.test(baseName);
+    if (isSupported && printprepView && !printprepView.webContents.isDestroyed()) {
+      printprepView.webContents.send('printprep:incoming-download-start', {
+        name: baseName,
+        totalBytes: item.getTotalBytes() || 0,
+        source: 'WhatsApp Desktop',
+      });
+    }
+
     item.once('done', async (_doneEvent, state) => {
-      if (state !== 'completed') return;
-      const baseName = path.basename(savePath);
-      if (!SUPPORTED_EXT_RE.test(baseName)) return;
+      if (state !== 'completed' || !isSupported) return;
 
       try {
-        const stat = await fs.promises.stat(savePath);
-        if (stat.size <= 0 || stat.size > MAX_BRIDGE_BYTES) return;
         const buffer = await fs.promises.readFile(savePath);
+        if (buffer.byteLength <= 0 || buffer.byteLength > MAX_BRIDGE_BYTES) return;
         if (printprepView && !printprepView.webContents.isDestroyed()) {
+          const rawBytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
           printprepView.webContents.send('printprep:incoming-file', {
             name: baseName,
             mimeType: inferMimeType(savePath, item.getMimeType()),
-            bytesBase64: buffer.toString('base64'),
+            bytes: rawBytes,
             lastModified: Date.now(),
             source: 'WhatsApp Desktop',
           });

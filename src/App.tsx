@@ -8,7 +8,6 @@ import {
   Check,
   ClipboardPaste,
   CreditCard,
-  Download,
   FileSpreadsheet,
   FileText,
   FolderCheck,
@@ -817,6 +816,37 @@ export default function App() {
       return new Uint8Array(0);
     };
 
+    const pendingQueue: Array<{ file: File; source: string }> = [];
+    let flushTimer: number | null = null;
+    let flushing = false;
+
+    const flushPendingQueue = () => {
+      if (flushing || pendingQueue.length === 0) return;
+      flushing = true;
+      const batch = pendingQueue.splice(0, pendingQueue.length);
+      const batchFiles = batch.map((entry) => entry.file);
+      const src = batch[0]?.source || 'WhatsApp Desktop';
+      playNewJobChime();
+      showIntakeNotice(
+        batchFiles.length === 1
+          ? `${src}: ${batchFiles[0].name}`
+          : `${src}: ${batchFiles.length} files`
+      );
+      void handleUploadMixedFilesRef
+        .current(batchFiles, src)
+        .finally(() => {
+          flushing = false;
+          if (pendingQueue.length > 0 && mounted) {
+            flushTimer = window.setTimeout(flushPendingQueue, 15);
+          }
+        });
+    };
+
+    const unsubStart = bridge.onIncomingDownloadStart?.((info) => {
+      if (!info?.name) return;
+      showIntakeNotice(`WhatsApp ↓ ${info.name}...`);
+    });
+
     const unsubFile = bridge.onIncomingFile((incoming) => {
       try {
         const safeCopy = extractDesktopBytes(incoming);
@@ -845,10 +875,11 @@ export default function App() {
           type: inferredMime,
           lastModified: incoming.lastModified || Date.now(),
         });
-        playNewJobChime();
-        const src = incoming.source || 'WhatsApp Desktop';
-        showIntakeNotice(`${src}: ${fileName}`);
-        void handleUploadMixedFilesRef.current([file], src);
+        pendingQueue.push({ file, source: incoming.source || 'WhatsApp Desktop' });
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+        }
+        flushTimer = window.setTimeout(flushPendingQueue, 40);
       } catch {
         // Ignore malformed IPC payload
       }
@@ -856,6 +887,8 @@ export default function App() {
 
     return () => {
       mounted = false;
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      unsubStart?.();
       unsubVis();
       unsubFile();
     };
@@ -1433,14 +1466,6 @@ export default function App() {
       });
     };
     runWhenReady(12);
-  };
-
-  const scrollToWorkspace = (nextMode: AppMode) => {
-    setAdminViewOpen(false);
-    setMode(nextMode);
-    setTimeout(() => {
-      document.getElementById('workspace')?.scrollIntoView({ behavior: 'smooth' });
-    }, 30);
   };
 
   const handleSignOut = async () => {
@@ -2090,44 +2115,51 @@ export default function App() {
       }
 
       if (classified.pdfFiles.length > 0) {
-        const addedDocs: PdfDocumentItem[] = [];
-        for (const item of classified.pdfFiles) {
-          const bytes = new Uint8Array(await item.file.arrayBuffer());
-          try {
-            const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
-            addedDocs.push({
-              id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              fileName: item.file.name,
-              bytes,
-              pages: thumbs,
-              hasDigitalSignature,
-            });
-          } catch (err) {
-            const code = err instanceof Error ? err.message : '';
-            if (code === 'PDF_PASSWORD_PROTECTED') {
-              setPendingPdfUnlocks((prev) => [
-                ...prev,
-                {
-                  id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        const PDF_CONCURRENCY = 4;
+        for (let i = 0; i < classified.pdfFiles.length; i += PDF_CONCURRENCY) {
+          const chunk = classified.pdfFiles.slice(i, i + PDF_CONCURRENCY);
+          await Promise.all(
+            chunk.map(async (item) => {
+              const bytes = new Uint8Array(await item.file.arrayBuffer());
+              try {
+                const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
+                const doc: PdfDocumentItem = {
+                  id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
                   fileName: item.file.name,
                   bytes,
-                  target: 'pdf',
-                },
-              ]);
-              continue;
-            }
-            const detail =
-              code === 'PDF_EMPTY_FILE'
-                ? `${t.pdfLoadError} (0 bytes)`
-                : code && code !== 'PDF_INVALID_OR_CORRUPT'
-                ? `${t.pdfLoadError} (${code.slice(0, 80)})`
-                : t.pdfLoadError;
-            errors.push(`${item.file.name}: ${detail}`);
-          }
-        }
-        if (addedDocs.length > 0) {
-          setPdfDocs((prev) => [...prev, ...addedDocs]);
-          firstMode = firstMode ?? 'pdf';
+                  pages: thumbs,
+                  hasDigitalSignature,
+                };
+                // Show each PDF the instant it finishes instead of waiting for all PDFs
+                setPdfDocs((prev) => [...prev, doc]);
+                if (!firstMode) {
+                  firstMode = 'pdf';
+                  setMode('pdf');
+                }
+              } catch (err) {
+                const code = err instanceof Error ? err.message : '';
+                if (code === 'PDF_PASSWORD_PROTECTED') {
+                  setPendingPdfUnlocks((prev) => [
+                    ...prev,
+                    {
+                      id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      fileName: item.file.name,
+                      bytes,
+                      target: 'pdf',
+                    },
+                  ]);
+                  return;
+                }
+                const detail =
+                  code === 'PDF_EMPTY_FILE'
+                    ? `${t.pdfLoadError} (0 bytes)`
+                    : code && code !== 'PDF_INVALID_OR_CORRUPT'
+                    ? `${t.pdfLoadError} (${code.slice(0, 80)})`
+                    : t.pdfLoadError;
+                errors.push(`${item.file.name}: ${detail}`);
+              }
+            })
+          );
         }
       }
 
@@ -3040,67 +3072,6 @@ export default function App() {
             </div>
           </div>
         )}
-        {/* Top Bar Contract: [Brand title] — [4-5 concise single-line nav links] — [1 primary action] */}
-        <header className="border-b border-slate-200/90 bg-white/95 backdrop-blur-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-8 px-6 py-3.5">
-            <a
-              href="#top"
-              onClick={() => setAdminViewOpen(false)}
-              className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-            >
-              {shopAccount?.shopName || t.brand}
-            </a>
-
-            <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-600">
-              {(
-                [
-                  ['idcard', t.navIdCard],
-                  ['passport', t.navPassport],
-                  ['pdf', t.navPdf],
-                  ['excel', t.navExcel],
-                  ['photos', t.navPhotos],
-                ] as const
-              ).map(([mKey, mLabel]) => (
-                <button
-                  key={mKey}
-                  type="button"
-                  onClick={() => scrollToWorkspace(mKey)}
-                  className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:text-blue-700 hover:underline ${
-                    mode === mKey && !adminViewOpen
-                      ? 'text-blue-700 underline'
-                      : ''
-                  }`}
-                >
-                  {mLabel}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setGuideOpen(true)}
-                className="transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:text-blue-700 hover:underline"
-              >
-                {t.navGuide}
-              </button>
-            </nav>
-
-            <div className="shrink-0">
-              <button
-                type="button"
-                onClick={handleDownloadPdf}
-                disabled={
-                  (mode === 'pdf' ? !hasPdf : preparedSheets.length === 0) ||
-                  exporting ||
-                  building
-                }
-                className="flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-700/20 transition-all hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none whitespace-nowrap shrink-0"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{t.headerDownloadPdf}</span>
-              </button>
-            </div>
-          </div>
-        </header>
-
         {/* Main Workspace Container */}
         <main id="top" className="mx-auto w-full max-w-[1360px] flex-1 px-6 py-5 space-y-5">
           {/* Account Status + Admin / Subscription / Paper / Language Bar */}

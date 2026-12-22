@@ -2,7 +2,13 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('printprepDesktop', {
   isDesktop: true,
-  appVersion: '1.3.7',
+  appVersion: '1.3.8',
+  onIncomingDownloadStart: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('printprep:incoming-download-start', listener);
+    return () => ipcRenderer.removeListener('printprep:incoming-download-start', listener);
+  },
   onIncomingFile: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload);

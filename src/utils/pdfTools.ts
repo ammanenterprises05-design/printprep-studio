@@ -201,12 +201,14 @@ export async function loadPdfWithSignatureInfo(
   let pdf: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     pdf = await loadingTask.promise;
-    const thumbs: PdfPageThumb[] = [];
+    const totalPages = pdf.numPages;
+    const thumbs: PdfPageThumb[] = new Array(totalPages);
 
-    for (let p = 1; p <= pdf.numPages; p++) {
-      const page = await pdf.getPage(p);
+    const renderSingleThumb = async (pageNum: number): Promise<void> => {
+      const page = await pdf!.getPage(pageNum);
       try {
-        if (!hasDigitalSignature) {
+        // Digital signatures live on page 1 or the final page; skip interior pages for speed
+        if (!hasDigitalSignature && (pageNum === 1 || pageNum === totalPages)) {
           try {
             const annots = await page.getAnnotations();
             if (
@@ -225,20 +227,42 @@ export async function loadPdfWithSignatureInfo(
           }
         }
         const vp1 = page.getViewport({ scale: 1 });
-        const thumbScale = Math.min(0.45, 280 / Math.max(1, vp1.width, vp1.height));
-        const { canvas } = await renderPdfPageToWhiteCanvas(page, thumbScale);
+        const thumbScale = Math.min(0.42, 220 / Math.max(1, vp1.width, vp1.height));
+        const vp = page.getViewport({ scale: thumbScale });
+        const w = Math.max(1, Math.round(vp.width));
+        const h = Math.max(1, Math.round(vp.height));
 
-        thumbs.push({
-          pageNumber: p,
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) {
+          throw new Error('CANVAS_CONTEXT_FAILED');
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+        thumbs[pageNum - 1] = {
+          pageNumber: pageNum,
           widthPt: vp1.width,
           heightPt: vp1.height,
-          thumbnailUrl: canvas.toDataURL('image/jpeg', 0.84),
+          thumbnailUrl: canvas.toDataURL('image/jpeg', 0.72),
           selected: true,
           rotation: 0,
-        });
+        };
       } finally {
         page.cleanup();
       }
+    };
+
+    const PAGE_CONCURRENCY = 3;
+    for (let start = 1; start <= totalPages; start += PAGE_CONCURRENCY) {
+      const batch: Promise<void>[] = [];
+      for (let p = start; p < start + PAGE_CONCURRENCY && p <= totalPages; p += 1) {
+        batch.push(renderSingleThumb(p));
+      }
+      await Promise.all(batch);
     }
 
     return { thumbs, hasDigitalSignature };
