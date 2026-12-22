@@ -25,7 +25,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'handles';
 const DOWNLOADS_KEY = 'downloads';
 
-const SUPPORTED_EXT_RE = /\.(jpe?g|png|webp|pdf|xlsx?|csv)$/i;
+const SUPPORTED_EXT_RE = /\.(jpe?g|png|webp|pdf|xlsx?|csv|docx?)$/i;
 const TEMP_DOWNLOAD_RE = /\.(crdownload|part|tmp|opdownload|download)$/i;
 
 export function isFolderWatchSupported(): boolean {

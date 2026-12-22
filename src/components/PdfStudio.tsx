@@ -1,7 +1,19 @@
 import React, { useRef, useState } from 'react';
-import { AlertCircle, Check, FilePlus2, FileText, RotateCw, Trash2, Upload, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  ExternalLink,
+  FilePlus2,
+  FileText,
+  RotateCw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   FilterPreset,
+  Lang,
   PdfDocumentItem,
   PdfPageThumb,
   PdfPagesPerSheet,
@@ -9,16 +21,20 @@ import type {
 } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { createSamplePdfBytes } from '../utils/imageProcessing';
-import { loadPdfThumbnails } from '../utils/pdfTools';
+import { loadPdfWithSignatureInfo } from '../utils/pdfTools';
 
 interface PdfStudioProps {
   docs: PdfDocumentItem[];
   settings: PdfSettings;
+  lang?: Lang;
   t: Translations;
   onAddDocs: (newDocs: PdfDocumentItem[]) => void;
   onUpdateDocPages: (docId: string, pages: PdfPageThumb[]) => void;
   onRemoveDoc: (docId: string) => void;
   onChangeSettings: (settings: PdfSettings) => void;
+  onImportWordFiles?: (files: File[]) => Promise<void>;
+  onRequestPasswordUnlock?: (fileName: string, bytes: Uint8Array) => void;
+  onOpenPdfInAdobe?: (doc: PdfDocumentItem) => void;
   onClear: () => void;
 }
 
@@ -47,13 +63,18 @@ function parsePageRange(input: string, maxPages: number): Set<number> {
 export const PdfStudio: React.FC<PdfStudioProps> = ({
   docs,
   settings,
+  lang = 'en',
   t,
   onAddDocs,
   onUpdateDocPages,
   onRemoveDoc,
   onChangeSettings,
+  onImportWordFiles,
+  onRequestPasswordUnlock,
+  onOpenPdfInAdobe,
   onClear,
 }) => {
+  const isTa = lang === 'ta';
   const inputRef = useRef<HTMLInputElement>(null);
   const [rangeTexts, setRangeTexts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -71,15 +92,25 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     setErrorMsg(null);
     try {
       const added: PdfDocumentItem[] = [];
+      const wordFiles: File[] = [];
       const errors: string[] = [];
       for (const file of Array.from(fileList)) {
+        const isWord =
+          file.type ===
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+          file.type === 'application/msword' ||
+          /\.docx?$/i.test(file.name);
+        if (isWord) {
+          wordFiles.push(file);
+          continue;
+        }
         const isPdf =
           file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
         if (!isPdf) continue;
         try {
           const buf = await file.arrayBuffer();
           const bytes = new Uint8Array(buf);
-          const thumbs = await loadPdfThumbnails(bytes);
+          const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
           if (thumbs.length === 0) {
             errors.push(formatPdfErr(new Error('PDF_INVALID_OR_CORRUPT'), file.name));
             continue;
@@ -90,17 +121,27 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             fileName: file.name,
             bytes,
             pages: thumbs,
+            hasDigitalSignature,
           });
           setRangeTexts((prev) => ({
             ...prev,
             [id]: `1-${thumbs.length}`,
           }));
         } catch (err) {
-          errors.push(formatPdfErr(err, file.name));
+          const code = err instanceof Error ? err.message : '';
+          if (code === 'PDF_PASSWORD_PROTECTED' && onRequestPasswordUnlock) {
+            const buf = await file.arrayBuffer();
+            onRequestPasswordUnlock(file.name, new Uint8Array(buf));
+          } else {
+            errors.push(formatPdfErr(err, file.name));
+          }
         }
       }
       if (added.length > 0) {
         onAddDocs(added);
+      }
+      if (wordFiles.length > 0 && onImportWordFiles) {
+        await onImportWordFiles(wordFiles);
       }
       if (errors.length > 0) {
         setErrorMsg(errors[0]);
@@ -115,7 +156,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     setErrorMsg(null);
     try {
       const bytes = await createSamplePdfBytes();
-      const thumbs = await loadPdfThumbnails(bytes);
+      const { thumbs } = await loadPdfWithSignatureInfo(bytes);
       const id = `sample-pdf-${Date.now()}`;
       const preSelected = thumbs.map((p) => ({
         ...p,
@@ -235,7 +276,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         ref={inputRef}
         type="file"
         multiple
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,.docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -327,15 +368,60 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                         · {selectedCount}/{doc.pages.length} {t.selectedPagesCount}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveDoc(doc.id)}
-                      className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-red-50 hover:text-red-700 whitespace-nowrap"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>{t.removeBtn}</span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onOpenPdfInAdobe && !doc.hasDigitalSignature && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPdfInAdobe(doc)}
+                          className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 whitespace-nowrap"
+                          title={isTa ? 'Adobe Reader-இல் திறக்கவும்' : 'Open in Adobe Reader'}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>Adobe</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onRemoveDoc(doc.id)}
+                        className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-red-50 hover:text-red-700 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{t.removeBtn}</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {doc.hasDigitalSignature && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50/90 px-3.5 py-2.5">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-900">
+                            {isTa
+                              ? 'Digital Signature உள்ளது (கிரீன் டிக் சர்டிபிகேட்)'
+                              : 'Digital Signature detected (Green Tick certificate)'}
+                          </div>
+                          <div className="text-[11px] text-emerald-800/90">
+                            {isTa
+                              ? 'உண்மையான கிரீன் டிக் உடன் பிரிண்ட் எடுக்க Adobe Reader-இல் திறக்கவும்.'
+                              : 'Open in Adobe Reader to verify & print with the genuine Green Tick.'}
+                          </div>
+                        </div>
+                      </div>
+                      {onOpenPdfInAdobe && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPdfInAdobe(doc)}
+                          className="btn-3d btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>
+                            {isTa ? 'Adobe-இல் திற (Green Tick)' : 'Open in Adobe (Green Tick)'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-end justify-between gap-3">
                     <div className="flex-1 min-w-[180px]">

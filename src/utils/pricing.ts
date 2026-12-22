@@ -115,6 +115,7 @@ export function estimateLiveJobBill(
   // Apply same 2-image ID card rule as studio allotment
   const onlyTwoPlainImages =
     classified.pdfFiles.length === 0 &&
+    classified.wordFiles.length === 0 &&
     classified.excelFiles.length === 0 &&
     classified.idCardFiles.length === 0 &&
     classified.photoFiles.length === 2;
@@ -146,6 +147,15 @@ export function estimateLiveJobBill(
     totalSheets += pages;
     kinds.push('pdf');
     parts.push(`PDF ${pages}p`);
+  }
+
+  if (classified.wordFiles.length > 0) {
+    const docs = classified.wordFiles.length * mult;
+    const rate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
+    amountInr += docs * rate;
+    totalSheets += docs;
+    kinds.push('pdf');
+    parts.push(`Word ${docs}`);
   }
 
   if (classified.excelFiles.length > 0) {

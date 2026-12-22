@@ -40,7 +40,7 @@ const MAX_JOB_RAW_BYTES = 26 * 1024 * 1024;
 const DESK_CODE_REGEX = /^DK-[A-F0-9]{16}$/;
 const JOB_ID_REGEX = /^JOB-[A-Z0-9\-_]{4,48}$/;
 
-const ALLOWED_EXT_REGEX = /\.(jpe?g|png|webp|pdf|xlsx?|csv)$/i;
+const ALLOWED_EXT_REGEX = /\.(jpe?g|png|webp|pdf|xlsx?|csv|docx?)$/i;
 const ALLOWED_MIME_PREFIXES = [
   'image/jpeg',
   'image/jpg',
@@ -49,6 +49,8 @@ const ALLOWED_MIME_PREFIXES = [
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
   'text/csv',
   'application/csv',
   'application/octet-stream',

@@ -78,6 +78,8 @@ export interface PdfDocumentItem {
   fileName: string;
   bytes: Uint8Array;
   pages: PdfPageThumb[];
+  password?: string; // In-memory only for unlocked PDFs (never persisted)
+  hasDigitalSignature?: boolean;
 }
 
 export type PdfPagesPerSheet = 1 | 2 | 4;
@@ -89,10 +91,56 @@ export interface PdfSettings {
   showBorders: boolean;
 }
 
+export type ExcelBorderStyle =
+  | 'none'
+  | 'thin'
+  | 'medium'
+  | 'thick'
+  | 'double'
+  | 'dashed'
+  | 'dotted';
+
+export interface ExcelCellBorders {
+  top?: ExcelBorderStyle;
+  right?: ExcelBorderStyle;
+  bottom?: ExcelBorderStyle;
+  left?: ExcelBorderStyle;
+  color?: string;
+  topColor?: string;
+  rightColor?: string;
+  bottomColor?: string;
+  leftColor?: string;
+}
+
+export interface ExcelCellStyle {
+  borders?: ExcelCellBorders;
+  fillHex?: string;
+  textHex?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontSizePt?: number;
+  align?: 'left' | 'center' | 'right';
+  valign?: 'top' | 'center' | 'bottom';
+  wrapText?: boolean;
+}
+
+export interface ExcelMergeRange {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+}
+
 export interface ExcelSheetParsed {
   name: string;
   rows: string[][];
   colWidthsPx: number[];
+  rowHeightsPt?: number[];
+  defaultRowHeightPt?: number;
+  styles?: (ExcelCellStyle | null)[][];
+  merges?: ExcelMergeRange[];
+  hasNativeBorders?: boolean;
 }
 
 export type ExcelOrientation = 'auto' | 'portrait' | 'landscape';

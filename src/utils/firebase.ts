@@ -10,6 +10,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -51,10 +52,23 @@ const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
   app,
   {
-    experimentalForceLongPolling: true,
+    experimentalAutoDetectLongPolling: true,
   },
   firebaseConfig.firestoreDatabaseId
 );
+
+export function isOfflineFirestoreError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /client is offline|unavailable|backend didn't respond|network/i.test(msg);
+}
+
+export async function retryFirestoreConnection(): Promise<void> {
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Non-fatal network nudge
+  }
+}
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

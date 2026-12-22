@@ -38,6 +38,11 @@ interface IdCardStudioProps {
   onChangeBack: (side: IdCardSide | null) => void;
   onChangeSettings: (settings: IdCardSettings) => void;
   onMoveToPhotos?: () => void;
+  onRequestPasswordUnlock?: (
+    fileName: string,
+    bytes: Uint8Array,
+    side: 'front' | 'back'
+  ) => void;
 }
 
 export const IdCardStudio: React.FC<IdCardStudioProps> = ({
@@ -49,6 +54,7 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
   onChangeBack,
   onChangeSettings,
   onMoveToPhotos,
+  onRequestPasswordUnlock,
 }) => {
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
@@ -106,9 +112,18 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
       else onChangeBack(payload);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
-      const msg =
-        code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError;
-      setErrorMsg(`${file.name}: ${msg}`);
+      if (
+        code === 'PDF_PASSWORD_PROTECTED' &&
+        onRequestPasswordUnlock &&
+        (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'))
+      ) {
+        const buffer = await file.arrayBuffer();
+        onRequestPasswordUnlock(file.name, new Uint8Array(buffer), side);
+      } else {
+        const msg =
+          code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError;
+        setErrorMsg(`${file.name}: ${msg}`);
+      }
     } finally {
       setLoadingSide(null);
     }

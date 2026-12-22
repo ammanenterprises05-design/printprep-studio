@@ -17,7 +17,7 @@ import {
   renderTransformedImage,
 } from './imageProcessing';
 import {
-  loadPdfThumbnails,
+  loadPdfWithSignatureInfo,
   parseExcelFile,
   renderPdfPageAsImage,
 } from './pdfTools';
@@ -83,7 +83,7 @@ export function buildWhatsappShareUrl(params: {
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
+export function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -102,7 +102,7 @@ export function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-function getLiveFileBytes(file: LiveCustomerJobFile): Uint8Array {
+export function getLiveFileBytes(file: LiveCustomerJobFile): Uint8Array {
   if (file.dataBytes) return file.dataBytes;
   return base64ToUint8Array(file.dataBase64);
 }
@@ -128,6 +128,10 @@ export function inferMimeFromFileName(name: string): string {
     return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   }
   if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (lower.endsWith('.docx')) {
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+  if (lower.endsWith('.doc')) return 'application/msword';
   if (lower.endsWith('.csv')) return 'text/csv';
   return 'image/jpeg';
 }
@@ -149,6 +153,15 @@ export function isExcelLiveFile(f: { name: string; mimeType: string }): boolean 
     f.mimeType.includes('excel') ||
     f.mimeType.includes('csv') ||
     /\.(xlsx?|csv)$/i.test(f.name)
+  );
+}
+
+export function isWordLiveFile(f: { name: string; mimeType: string }): boolean {
+  return (
+    f.mimeType ===
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    f.mimeType === 'application/msword' ||
+    /\.docx?$/i.test(f.name)
   );
 }
 
@@ -663,6 +676,7 @@ export function connectDeskInboxSocket(params: {
 
 export interface ClassifiedLiveFiles<T extends { name: string; mimeType: string }> {
   pdfFiles: T[];
+  wordFiles: T[];
   excelFiles: T[];
   idCardFiles: T[];
   photoFiles: T[];
@@ -674,6 +688,7 @@ export function classifyLiveFiles<T extends { name: string; mimeType: string }>(
   files: T[]
 ): ClassifiedLiveFiles<T> {
   const pdfFiles: T[] = [];
+  const wordFiles: T[] = [];
   const excelFiles: T[] = [];
   const idCardFiles: T[] = [];
   const photoFiles: T[] = [];
@@ -681,6 +696,8 @@ export function classifyLiveFiles<T extends { name: string; mimeType: string }>(
   for (const f of files) {
     if (isExcelLiveFile(f)) {
       excelFiles.push(f);
+    } else if (isWordLiveFile(f)) {
+      wordFiles.push(f);
     } else if (isPdfLiveFile(f)) {
       if (ID_FILENAME_REGEX.test(f.name) && idCardFiles.length < 2) {
         idCardFiles.push(f);
@@ -696,22 +713,32 @@ export function classifyLiveFiles<T extends { name: string; mimeType: string }>(
     }
   }
 
-  return { pdfFiles, excelFiles, idCardFiles, photoFiles };
+  return { pdfFiles, wordFiles, excelFiles, idCardFiles, photoFiles };
 }
 
 export function inferSuggestedMode(job: LiveCustomerJobMeta): AppMode {
   const files = job.files;
-  if (files.some(isExcelLiveFile) && !files.some(isPdfLiveFile) && !files.some(isImageLiveFile)) {
+  if (
+    files.some(isExcelLiveFile) &&
+    !files.some(isPdfLiveFile) &&
+    !files.some(isWordLiveFile) &&
+    !files.some(isImageLiveFile)
+  ) {
     return 'excel';
   }
   const classified = classifyLiveFiles(files);
-  if (classified.idCardFiles.length > 0 && classified.pdfFiles.length === 0 && classified.photoFiles.length === 0) {
+  if (
+    classified.idCardFiles.length > 0 &&
+    classified.pdfFiles.length === 0 &&
+    classified.wordFiles.length === 0 &&
+    classified.photoFiles.length === 0
+  ) {
     return 'idcard';
   }
-  if (classified.pdfFiles.length > 0) return 'pdf';
+  if (classified.pdfFiles.length > 0 || classified.wordFiles.length > 0) return 'pdf';
   if (classified.excelFiles.length > 0) return 'excel';
   const imageFiles = files.filter(isImageLiveFile);
-  if (imageFiles.length === 2 && classified.pdfFiles.length === 0) {
+  if (imageFiles.length === 2 && classified.pdfFiles.length === 0 && classified.wordFiles.length === 0) {
     return 'idcard';
   }
   return 'photos';
@@ -720,7 +747,8 @@ export function inferSuggestedMode(job: LiveCustomerJobMeta): AppMode {
 export async function liveFileToIdCardSide(
   file: LiveCustomerJobFile,
   side: 'front' | 'back',
-  bwTone: boolean
+  bwTone: boolean,
+  password?: string
 ): Promise<IdCardSide> {
   let sourceDataUrl: string;
   let width = 0;
@@ -728,7 +756,7 @@ export async function liveFileToIdCardSide(
 
   if (isPdfLiveFile(file)) {
     const bytes = getLiveFileBytes(file);
-    const rendered = await renderPdfPageAsImage(bytes, 1, 1500);
+    const rendered = await renderPdfPageAsImage(bytes, 1, 1500, password);
     sourceDataUrl = rendered.dataUrl;
     width = rendered.width;
     height = rendered.height;
@@ -758,14 +786,21 @@ export async function liveFileToIdCardSide(
   };
 }
 
-export async function liveFileToPdfData(file: LiveCustomerJobFile): Promise<{
+export async function liveFileToPdfData(
+  file: LiveCustomerJobFile,
+  password?: string
+): Promise<{
   fileName: string;
   bytes: Uint8Array;
   thumbs: PdfPageThumb[];
+  hasDigitalSignature: boolean;
 }> {
   const bytes = getLiveFileBytes(file);
-  const thumbs = await loadPdfThumbnails(bytes);
-  return { fileName: file.name, bytes, thumbs };
+  const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(
+    bytes,
+    password
+  );
+  return { fileName: file.name, bytes, thumbs, hasDigitalSignature };
 }
 
 export async function liveFileToExcelSheets(file: LiveCustomerJobFile): Promise<{

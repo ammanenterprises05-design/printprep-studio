@@ -170,28 +170,65 @@ export const ExcelStudio: React.FC<ExcelStudioProps> = ({
 
             {/* Quick Data Peek */}
             {activeSheet && (
-              <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
                 <table className="w-full border-collapse text-left text-xs">
                   <tbody>
                     {activeSheet.rows.slice(0, 6).map((row, rIdx) => (
-                      <tr
-                        key={rIdx}
-                        className={
-                          rIdx === 0
-                            ? 'bg-slate-800 font-semibold text-white'
-                            : 'border-t border-slate-100 text-slate-700 odd:bg-slate-50/40'
-                        }
-                      >
-                        {row.slice(0, 8).map((cell, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className={`max-w-[140px] truncate border-r px-2.5 py-1.5 last:border-r-0 ${
-                              rIdx === 0 ? 'border-slate-700' : 'border-slate-100'
-                            }`}
-                          >
-                            {cell}
-                          </td>
-                        ))}
+                      <tr key={rIdx} className="text-slate-800">
+                        {row.slice(0, 8).map((cell, cIdx) => {
+                          const st = activeSheet.styles?.[rIdx]?.[cIdx];
+                          const b = st?.borders;
+                          const borderCss = (side: 'top' | 'right' | 'bottom' | 'left') => {
+                            const bs = b?.[side];
+                            if (!bs || bs === 'none') return '1px dashed #f1f5f9';
+                            const col =
+                              (side === 'top'
+                                ? b?.topColor
+                                : side === 'right'
+                                ? b?.rightColor
+                                : side === 'bottom'
+                                ? b?.bottomColor
+                                : b?.leftColor) ||
+                              b?.color ||
+                              '#000000';
+                            const w = bs === 'thick' ? '2px' : bs === 'medium' ? '1.5px' : '1px';
+                            const kind =
+                              bs === 'dashed'
+                                ? 'dashed'
+                                : bs === 'dotted'
+                                ? 'dotted'
+                                : bs === 'double'
+                                ? 'double'
+                                : 'solid';
+                            return `${w} ${kind} ${col}`;
+                          };
+                          return (
+                            <td
+                              key={cIdx}
+                              style={{
+                                backgroundColor: st?.fillHex || undefined,
+                                color: st?.textHex || '#000000',
+                                fontWeight: st?.bold ? 700 : 400,
+                                fontStyle: st?.italic ? 'italic' : 'normal',
+                                textDecoration: st?.underline ? 'underline' : 'none',
+                                textAlign: st?.align || 'left',
+                                verticalAlign:
+                                  st?.valign === 'top'
+                                    ? 'top'
+                                    : st?.valign === 'center'
+                                    ? 'middle'
+                                    : 'bottom',
+                                borderTop: borderCss('top'),
+                                borderRight: borderCss('right'),
+                                borderBottom: borderCss('bottom'),
+                                borderLeft: borderCss('left'),
+                              }}
+                              className="max-w-[140px] truncate px-2.5 py-1.5"
+                            >
+                              {cell}
+                            </td>
+                          );
+                        })}
                       </tr>
                     ))}
                   </tbody>
@@ -289,7 +326,7 @@ export const ExcelStudio: React.FC<ExcelStudioProps> = ({
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
                 <input
                   type="checkbox"
-                  checked={settings.fillFullPage !== false}
+                  checked={Boolean(settings.fillFullPage)}
                   onChange={(e) =>
                     onChangeSettings({
                       ...settings,

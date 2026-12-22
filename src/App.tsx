@@ -65,9 +65,11 @@ import {
   getLocalDayKey,
   getLocalMonthKey,
   getShopRates,
+  isOfflineFirestoreError,
   listShopEarningsByMonth,
   recordPrintEarning,
   releaseDeviceSession,
+  retryFirestoreConnection,
   signOutUser,
   subscribeToOwnDeviceSession,
   subscribeToShopAccount,
@@ -88,7 +90,7 @@ import {
   buildPhotoA4Sheets,
   exportActiveModesToZipBlob,
   exportSheetsToPdfBlob,
-  loadPdfThumbnails,
+  loadPdfWithSignatureInfo,
   parseExcelFile,
   renderPdfPageAsImage,
   type BatchModeExportEntry,
@@ -107,6 +109,7 @@ import {
   type PrintEarningSubmission,
 } from './components/PrintModal';
 import { PaymentConfirmModal } from './components/PaymentConfirmModal';
+import { PdfPasswordModal } from './components/PdfPasswordModal';
 import { AuthGate } from './components/AuthGate';
 import { LandingPage } from './components/LandingPage';
 import { SubscriptionModal } from './components/SubscriptionModal';
@@ -129,22 +132,26 @@ import {
   type SavedDeskContext,
 } from './utils/shareTargetStore';
 import {
+  base64ToUint8Array,
   classifyLiveFiles,
   clearDeskJobs,
   connectDeskInboxSocket,
   consumeDeskJob,
   deleteDeskJob,
   getCustomerSendParamsFromUrl,
+  getLiveFileBytes,
   inferSuggestedMode,
   isExcelLiveFile,
   isImageLiveFile,
   isPdfLiveFile,
+  isWordLiveFile,
   liveFilesToPhotoItems,
   liveFileToDataUrl,
   liveFileToExcelSheets,
   liveFileToIdCardSide,
   liveFileToPdfData,
   playNewJobChime,
+  uint8ToBase64,
 } from './utils/deskTransfer';
 import {
   clearSavedWatchHandle,
@@ -316,9 +323,9 @@ export default function App() {
     orientation: 'auto',
     fitAllColumns: true,
     fitEntireSheet: false,
-    fillFullPage: true,
-    repeatHeader: true,
-    showGridlines: true,
+    fillFullPage: false,
+    repeatHeader: false,
+    showGridlines: false,
     fontScale: 1,
     marginMm: 10,
   });
@@ -359,6 +366,18 @@ export default function App() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [printedModes, setPrintedModes] = useState<AppMode[]>([]);
   const [allottedSourceLabel, setAllottedSourceLabel] = useState<string | null>(null);
+  const [pendingPdfUnlocks, setPendingPdfUnlocks] = useState<
+    Array<{
+      id: string;
+      fileName: string;
+      bytes: Uint8Array;
+      target: 'pdf' | 'idcard';
+      side?: 'front' | 'back';
+      bwTone?: boolean;
+    }>
+  >([]);
+  const [pdfUnlockBusy, setPdfUnlockBusy] = useState(false);
+  const [pdfUnlockError, setPdfUnlockError] = useState<string | null>(null);
 
   const t = TRANSLATIONS[lang];
   const access = computeEffectiveAccess(shopAccount, isAdmin);
@@ -377,7 +396,11 @@ export default function App() {
     }
   };
 
-  const loadShopSession = async (user: User, isMounted?: () => boolean) => {
+  const loadShopSession = async (
+    user: User,
+    isMounted?: () => boolean,
+    attempt = 0
+  ): Promise<void> => {
     setProfileLoading(true);
     setProfileLoadError(null);
     try {
@@ -411,6 +434,12 @@ export default function App() {
       void refreshTodayEarnings(user.uid);
     } catch (err) {
       if (isMounted && !isMounted()) return;
+      if (attempt < 1 && isOfflineFirestoreError(err)) {
+        await retryFirestoreConnection();
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        if (isMounted && !isMounted()) return;
+        return loadShopSession(user, isMounted, attempt + 1);
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setProfileLoadError(msg);
     } finally {
@@ -797,6 +826,10 @@ export default function App() {
             ? incoming.mimeType
             : /\.pdf$/i.test(fileName)
             ? 'application/pdf'
+            : /\.docx$/i.test(fileName)
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : /\.doc$/i.test(fileName)
+            ? 'application/msword'
             : /\.png$/i.test(fileName)
             ? 'image/png'
             : /\.webp$/i.test(fileName)
@@ -850,10 +883,13 @@ export default function App() {
       return;
     }
 
-    const SUPPORTED_PASTE_EXT = /\.(jpe?g|png|webp|pdf|xlsx?|csv)$/i;
+    const SUPPORTED_PASTE_EXT = /\.(jpe?g|png|webp|pdf|xlsx?|csv|docx?)$/i;
     const isSupportedPastedFile = (file: File): boolean =>
       file.type.startsWith('image/') ||
       file.type === 'application/pdf' ||
+      file.type ===
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      file.type === 'application/msword' ||
       SUPPORTED_PASTE_EXT.test(file.name);
 
     const normalizeClipboardFile = (file: File, index: number): File => {
@@ -1646,6 +1682,252 @@ export default function App() {
     }
   };
 
+  const triggerWordDownloadFallback = (
+    name: string,
+    mimeType: string,
+    bytes: Uint8Array
+  ) => {
+    const safeBytes = new Uint8Array(bytes);
+    const blob = new Blob([safeBytes], {
+      type:
+        mimeType && mimeType !== 'application/octet-stream'
+          ? mimeType
+          : name.toLowerCase().endsWith('.doc')
+          ? 'application/msword'
+          : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const resolveWordEntriesToPdf = async (
+    entries: Array<{ name: string; mimeType: string; bytes: Uint8Array }>
+  ): Promise<{ docs: PdfDocumentItem[]; notices: string[] }> => {
+    const docs: PdfDocumentItem[] = [];
+    const notices: string[] = [];
+    const bridge = window.printprepDesktop;
+    const canConvert = typeof bridge?.convertWordToPdf === 'function';
+
+    for (const entry of entries) {
+      if (entry.bytes.byteLength === 0) {
+        notices.push(`${entry.name}: ${t.pdfLoadError} (0 bytes)`);
+        continue;
+      }
+
+      if (canConvert && bridge?.convertWordToPdf) {
+        showIntakeNotice(
+          lang === 'ta'
+            ? `MS Word → PDF மாற்றுகிறது: ${entry.name}...`
+            : `Converting Word → PDF: ${entry.name}...`
+        );
+        const bytesBase64 = uint8ToBase64(entry.bytes);
+        const res = await bridge.convertWordToPdf({
+          fileName: entry.name,
+          bytesBase64,
+        });
+
+        if (res.ok && res.pdfBase64) {
+          try {
+            const pdfBytes = base64ToUint8Array(res.pdfBase64);
+            const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(
+              pdfBytes
+            );
+            if (thumbs.length > 0) {
+              const outName =
+                res.fileName || entry.name.replace(/\.docx?$/i, '.pdf');
+              docs.push({
+                id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                fileName: outName,
+                bytes: pdfBytes,
+                pages: thumbs,
+                hasDigitalSignature,
+              });
+              showIntakeNotice(
+                lang === 'ta'
+                  ? `Word தயார் (${thumbs.length} பக்கம்): ${outName}`
+                  : `Word ready (${thumbs.length}p): ${outName}`
+              );
+              continue;
+            }
+          } catch (err) {
+            const code = err instanceof Error ? err.message : '';
+            notices.push(
+              `${entry.name}: ${code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError}`
+            );
+            continue;
+          }
+        }
+
+        if (res.error === 'WORD_PASSWORD_PROTECTED') {
+          notices.push(
+            lang === 'ta'
+              ? `${entry.name}: பாஸ்வேர்ட் உள்ள Word ஃபைல். MS Word-இல் திறக்கவும்.`
+              : `${entry.name}: Password-protected Word file. Open in MS Word.`
+          );
+          if (typeof bridge.openWordFile === 'function') {
+            await bridge.openWordFile({ fileName: entry.name, bytesBase64 });
+          }
+          continue;
+        }
+
+        if (typeof bridge.openWordFile === 'function') {
+          const opened = await bridge.openWordFile({
+            fileName: entry.name,
+            bytesBase64,
+          });
+          if (opened.ok) {
+            notices.push(
+              lang === 'ta'
+                ? `${entry.name}: MS Word-இல் திறக்கப்பட்டுள்ளது. அங்கே பிரிண்ட் கொடுக்கவும்.`
+                : `${entry.name}: Opened in MS Word for direct printing.`
+            );
+            continue;
+          }
+        }
+
+        triggerWordDownloadFallback(entry.name, entry.mimeType, entry.bytes);
+        notices.push(
+          lang === 'ta'
+            ? `${entry.name}: MS Word கிடைக்கவில்லை. டவுன்லோட் செய்யப்பட்டது — Word-இல் திறந்து பிரிண்ட் கொடுக்கவும்.`
+            : `${entry.name}: MS Word not found. Downloaded — open in Word to print.`
+        );
+        continue;
+      }
+
+      // Plain browser mode: download Word file cleanly with clear message
+      triggerWordDownloadFallback(entry.name, entry.mimeType, entry.bytes);
+      notices.push(
+        lang === 'ta'
+          ? `${entry.name}: டவுன்லோட் செய்யப்பட்டது — MS Word-இல் திறந்து பிரிண்ட் கொடுக்கவும். (Desktop .exe v1.3.4 தானாக PDF-ஆக மாற்றும்)`
+          : `${entry.name}: Downloaded — open in MS Word to print. (Desktop .exe v1.3.4 auto-converts to PDF)`
+      );
+    }
+
+    return { docs, notices };
+  };
+
+  const handleUnlockPendingPdf = async (password: string) => {
+    const active = pendingPdfUnlocks[0];
+    if (!active) return;
+    setPdfUnlockBusy(true);
+    setPdfUnlockError(null);
+    try {
+      if (active.target === 'idcard') {
+        const side: 'front' | 'back' = active.side ?? 'front';
+        const rendered = await renderPdfPageAsImage(active.bytes, 1, 1500, password);
+        const autoCrop = await detectDocumentBounds(rendered.dataUrl);
+        const transform: ImageTransform = {
+          ...DEFAULT_TRANSFORM,
+          crop: autoCrop,
+          ...(active.bwTone ? { filter: 'xerox-bw' as const } : {}),
+        };
+        const croppedPreviewUrl = await renderTransformedImage(
+          rendered.dataUrl,
+          transform,
+          1600
+        );
+        const idSide: IdCardSide = {
+          id: side,
+          fileName: active.fileName,
+          sourceDataUrl: rendered.dataUrl,
+          naturalWidth: rendered.width,
+          naturalHeight: rendered.height,
+          transform,
+          croppedPreviewUrl,
+        };
+        if (side === 'front') setIdFront(idSide);
+        else setIdBack(idSide);
+        setMode('idcard');
+      } else {
+        const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(
+          active.bytes,
+          password
+        );
+        if (thumbs.length === 0) {
+          setPdfUnlockError(t.pdfLoadError);
+          return;
+        }
+        setPdfDocs((prev) => [
+          ...prev,
+          {
+            id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            fileName: active.fileName,
+            bytes: active.bytes,
+            pages: thumbs,
+            password,
+            hasDigitalSignature,
+          },
+        ]);
+        setMode('pdf');
+      }
+
+      setPendingPdfUnlocks((prev) => prev.slice(1));
+      setWorkspaceError(null);
+      showIntakeNotice(
+        lang === 'ta'
+          ? `PDF திறக்கப்பட்டது: ${active.fileName}`
+          : `PDF unlocked: ${active.fileName}`
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'PDF_PASSWORD_PROTECTED') {
+        setPdfUnlockError(
+          lang === 'ta'
+            ? 'தவறான பாஸ்வேர்ட். மீண்டும் முயற்சிக்கவும்.'
+            : 'Incorrect password. Please try again.'
+        );
+      } else {
+        setPdfUnlockError(t.pdfLoadError);
+      }
+    } finally {
+      setPdfUnlockBusy(false);
+    }
+  };
+
+  const handleOpenPdfInAdobe = async (doc: PdfDocumentItem) => {
+    const bridge = window.printprepDesktop;
+    if (typeof bridge?.openPdfExternal === 'function') {
+      const res = await bridge.openPdfExternal({
+        fileName: doc.fileName,
+        bytesBase64: uint8ToBase64(doc.bytes),
+      });
+      if (res.ok) {
+        showIntakeNotice(
+          res.viewer === 'adobe'
+            ? lang === 'ta'
+              ? `Adobe Reader-இல் திறக்கப்பட்டது: ${doc.fileName}`
+              : `Opened in Adobe Reader: ${doc.fileName}`
+            : lang === 'ta'
+            ? `PDF viewer-இல் திறக்கப்பட்டது (கிரீன் டிக்-க்கு Adobe Reader நிறுவவும்): ${doc.fileName}`
+            : `Opened in default PDF viewer (install Adobe Reader for Green Tick): ${doc.fileName}`
+        );
+        return;
+      }
+    }
+
+    const safeBytes = new Uint8Array(doc.bytes);
+    const blob = new Blob([safeBytes], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = doc.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setWorkspaceError(
+      lang === 'ta'
+        ? `${doc.fileName}: டவுன்லோட் செய்யப்பட்டது — உண்மையான கிரீன் டிக் உடன் பிரிண்ட் எடுக்க Adobe Reader-இல் திறக்கவும்.`
+        : `${doc.fileName}: Downloaded — open in Adobe Reader to verify & print the Green Tick.`
+    );
+  };
+
   const handleUploadMixedFiles = async (
     fileList: FileList | File[],
     sourceTag?: string
@@ -1746,30 +2028,67 @@ export default function App() {
           firstMode = firstMode ?? 'idcard';
         } catch (err) {
           const code = err instanceof Error ? err.message : '';
-          errors.push(
-            code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError
-          );
+          if (code === 'PDF_PASSWORD_PROTECTED') {
+            for (let i = 0; i < Math.min(idQueue.length, 2); i++) {
+              const entry = idQueue[i];
+              if (
+                /\.pdf$/i.test(entry.file.name) ||
+                entry.file.type === 'application/pdf'
+              ) {
+                const lockedBytes = new Uint8Array(await entry.file.arrayBuffer());
+                const side: 'front' | 'back' =
+                  idQueue.length === 1 && idFront && !idBack
+                    ? 'back'
+                    : i === 0
+                    ? 'front'
+                    : 'back';
+                setPendingPdfUnlocks((prev) => [
+                  ...prev,
+                  {
+                    id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    fileName: entry.file.name,
+                    bytes: lockedBytes,
+                    target: 'idcard',
+                    side,
+                  },
+                ]);
+              }
+            }
+          } else {
+            errors.push(t.pdfLoadError);
+          }
         }
       }
 
       if (classified.pdfFiles.length > 0) {
         const addedDocs: PdfDocumentItem[] = [];
         for (const item of classified.pdfFiles) {
+          const bytes = new Uint8Array(await item.file.arrayBuffer());
           try {
-            const bytes = new Uint8Array(await item.file.arrayBuffer());
-            const thumbs = await loadPdfThumbnails(bytes);
+            const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
             addedDocs.push({
               id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               fileName: item.file.name,
               bytes,
               pages: thumbs,
+              hasDigitalSignature,
             });
           } catch (err) {
             const code = err instanceof Error ? err.message : '';
+            if (code === 'PDF_PASSWORD_PROTECTED') {
+              setPendingPdfUnlocks((prev) => [
+                ...prev,
+                {
+                  id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  fileName: item.file.name,
+                  bytes,
+                  target: 'pdf',
+                },
+              ]);
+              continue;
+            }
             const detail =
-              code === 'PDF_PASSWORD_PROTECTED'
-                ? t.pdfPasswordError
-                : code === 'PDF_EMPTY_FILE'
+              code === 'PDF_EMPTY_FILE'
                 ? `${t.pdfLoadError} (0 bytes)`
                 : code && code !== 'PDF_INVALID_OR_CORRUPT'
                 ? `${t.pdfLoadError} (${code.slice(0, 80)})`
@@ -1780,6 +2099,24 @@ export default function App() {
         if (addedDocs.length > 0) {
           setPdfDocs((prev) => [...prev, ...addedDocs]);
           firstMode = firstMode ?? 'pdf';
+        }
+      }
+
+      if (classified.wordFiles.length > 0) {
+        const wordEntries = await Promise.all(
+          classified.wordFiles.map(async (item) => ({
+            name: item.file.name,
+            mimeType: item.file.type || '',
+            bytes: new Uint8Array(await item.file.arrayBuffer()),
+          }))
+        );
+        const { docs: wordDocs, notices } = await resolveWordEntriesToPdf(wordEntries);
+        if (wordDocs.length > 0) {
+          setPdfDocs((prev) => [...prev, ...wordDocs]);
+          firstMode = firstMode ?? 'pdf';
+        }
+        if (notices.length > 0) {
+          errors.push(...notices);
         }
       }
 
@@ -1895,12 +2232,50 @@ export default function App() {
             (f) => isImageLiveFile(f) || isPdfLiveFile(f)
           );
           if (candidates[0]) {
-            setIdFront(await liveFileToIdCardSide(candidates[0], 'front', isBw));
+            try {
+              setIdFront(await liveFileToIdCardSide(candidates[0], 'front', isBw));
+            } catch (err) {
+              const code = err instanceof Error ? err.message : '';
+              if (code === 'PDF_PASSWORD_PROTECTED') {
+                setPendingPdfUnlocks((prev) => [
+                  ...prev,
+                  {
+                    id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    fileName: candidates[0].name,
+                    bytes: getLiveFileBytes(candidates[0]),
+                    target: 'idcard',
+                    side: 'front',
+                    bwTone: isBw,
+                  },
+                ]);
+              } else {
+                setWorkspaceError(`${candidates[0].name}: ${t.pdfLoadError}`);
+              }
+            }
           } else {
             setIdFront(null);
           }
           if (candidates[1]) {
-            setIdBack(await liveFileToIdCardSide(candidates[1], 'back', isBw));
+            try {
+              setIdBack(await liveFileToIdCardSide(candidates[1], 'back', isBw));
+            } catch (err) {
+              const code = err instanceof Error ? err.message : '';
+              if (code === 'PDF_PASSWORD_PROTECTED') {
+                setPendingPdfUnlocks((prev) => [
+                  ...prev,
+                  {
+                    id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    fileName: candidates[1].name,
+                    bytes: getLiveFileBytes(candidates[1]),
+                    target: 'idcard',
+                    side: 'back',
+                    bwTone: isBw,
+                  },
+                ]);
+              } else {
+                setWorkspaceError(`${candidates[1].name}: ${t.pdfLoadError}`);
+              }
+            }
           } else {
             setIdBack(null);
           }
@@ -1915,23 +2290,58 @@ export default function App() {
           setMode('passport');
         } else if (forceMode === 'pdf') {
           const allPdfs = payload.files.filter(isPdfLiveFile);
-          if (allPdfs.length > 0) {
+          const allWords = payload.files.filter(isWordLiveFile);
+          if (allPdfs.length > 0 || allWords.length > 0) {
             const loadedDocs: PdfDocumentItem[] = [];
             for (const f of allPdfs) {
-              const { fileName, bytes, thumbs } = await liveFileToPdfData(f);
-              loadedDocs.push({
-                id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                fileName,
-                bytes,
-                pages: thumbs,
-              });
+              try {
+                const { fileName, bytes, thumbs, hasDigitalSignature } =
+                  await liveFileToPdfData(f);
+                loadedDocs.push({
+                  id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  fileName,
+                  bytes,
+                  pages: thumbs,
+                  hasDigitalSignature,
+                });
+              } catch (err) {
+                const code = err instanceof Error ? err.message : '';
+                if (code === 'PDF_PASSWORD_PROTECTED') {
+                  setPendingPdfUnlocks((prev) => [
+                    ...prev,
+                    {
+                      id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      fileName: f.name,
+                      bytes: getLiveFileBytes(f),
+                      target: 'pdf',
+                    },
+                  ]);
+                } else {
+                  setWorkspaceError(`${f.name}: ${t.pdfLoadError}`);
+                }
+              }
             }
-            setPdfDocs(loadedDocs);
-            setPdfSettings((prev) => ({
-              ...prev,
-              filter: isBw ? 'xerox-bw' : 'original',
-            }));
-            setMode('pdf');
+            if (allWords.length > 0) {
+              const { docs: wordDocs, notices } = await resolveWordEntriesToPdf(
+                allWords.map((wf) => ({
+                  name: wf.name,
+                  mimeType: wf.mimeType,
+                  bytes: getLiveFileBytes(wf),
+                }))
+              );
+              loadedDocs.push(...wordDocs);
+              if (notices.length > 0) {
+                setWorkspaceError(notices[0]);
+              }
+            }
+            if (loadedDocs.length > 0) {
+              setPdfDocs(loadedDocs);
+              setPdfSettings((prev) => ({
+                ...prev,
+                filter: isBw ? 'xerox-bw' : 'original',
+              }));
+              setMode('pdf');
+            }
           } else {
             const photoItems = await liveFilesToPhotoItems(
               payload.files,
@@ -1989,11 +2399,21 @@ export default function App() {
           nextIdFront = await liveFileToIdCardSide(idCandidates[0], 'front', isBw);
         } catch (err) {
           const code = err instanceof Error ? err.message : '';
-          errors.push(
-            `${idCandidates[0].name}: ${
-              code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError
-            }`
-          );
+          if (code === 'PDF_PASSWORD_PROTECTED') {
+            setPendingPdfUnlocks((prev) => [
+              ...prev,
+              {
+                id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                fileName: idCandidates[0].name,
+                bytes: getLiveFileBytes(idCandidates[0]),
+                target: 'idcard',
+                side: 'front',
+                bwTone: isBw,
+              },
+            ]);
+          } else {
+            errors.push(`${idCandidates[0].name}: ${t.pdfLoadError}`);
+          }
         }
       }
       if (idCandidates[1]) {
@@ -2001,31 +2421,64 @@ export default function App() {
           nextIdBack = await liveFileToIdCardSide(idCandidates[1], 'back', isBw);
         } catch (err) {
           const code = err instanceof Error ? err.message : '';
-          errors.push(
-            `${idCandidates[1].name}: ${
-              code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError
-            }`
-          );
+          if (code === 'PDF_PASSWORD_PROTECTED') {
+            setPendingPdfUnlocks((prev) => [
+              ...prev,
+              {
+                id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                fileName: idCandidates[1].name,
+                bytes: getLiveFileBytes(idCandidates[1]),
+                target: 'idcard',
+                side: 'back',
+                bwTone: isBw,
+              },
+            ]);
+          } else {
+            errors.push(`${idCandidates[1].name}: ${t.pdfLoadError}`);
+          }
         }
       }
 
       const nextPdfDocs: PdfDocumentItem[] = [];
       for (const pf of classified.pdfFiles) {
         try {
-          const { fileName, bytes, thumbs } = await liveFileToPdfData(pf);
+          const { fileName, bytes, thumbs, hasDigitalSignature } =
+            await liveFileToPdfData(pf);
           nextPdfDocs.push({
             id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             fileName,
             bytes,
             pages: thumbs,
+            hasDigitalSignature,
           });
         } catch (err) {
           const code = err instanceof Error ? err.message : '';
-          errors.push(
-            `${pf.name}: ${
-              code === 'PDF_PASSWORD_PROTECTED' ? t.pdfPasswordError : t.pdfLoadError
-            }`
-          );
+          if (code === 'PDF_PASSWORD_PROTECTED') {
+            setPendingPdfUnlocks((prev) => [
+              ...prev,
+              {
+                id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                fileName: pf.name,
+                bytes: getLiveFileBytes(pf),
+                target: 'pdf',
+              },
+            ]);
+          } else {
+            errors.push(`${pf.name}: ${t.pdfLoadError}`);
+          }
+        }
+      }
+      if (classified.wordFiles.length > 0) {
+        const { docs: wordDocs, notices } = await resolveWordEntriesToPdf(
+          classified.wordFiles.map((wf) => ({
+            name: wf.name,
+            mimeType: wf.mimeType,
+            bytes: getLiveFileBytes(wf),
+          }))
+        );
+        nextPdfDocs.push(...wordDocs);
+        if (notices.length > 0) {
+          errors.push(...notices);
         }
       }
       const nextPdfSettings: PdfSettings = {
@@ -2368,7 +2821,11 @@ export default function App() {
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => void loadShopSession(authUser)}
+              onClick={() => {
+                void retryFirestoreConnection().finally(() => {
+                  void loadShopSession(authUser);
+                });
+              }}
               className="flex-1 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
             >
               {lang === 'ta' ? 'மீண்டும் முயற்சி' : 'Retry Connection'}
@@ -2777,7 +3234,7 @@ export default function App() {
                       ref={mixedFileInputRef}
                       type="file"
                       multiple
-                      accept="image/*,.pdf,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                      accept="image/*,.pdf,.docx,.doc,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                       className="hidden"
                       onChange={(e) => {
                         if (e.target.files && e.target.files.length > 0) {
@@ -3095,6 +3552,19 @@ export default function App() {
                     onChangeBack={setIdBack}
                     onChangeSettings={setIdSettings}
                     onMoveToPhotos={() => void handleMoveIdCardToPhotos()}
+                    onRequestPasswordUnlock={(fileName, bytes, side) => {
+                      setPdfUnlockError(null);
+                      setPendingPdfUnlocks((prev) => [
+                        ...prev,
+                        {
+                          id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          fileName,
+                          bytes,
+                          target: 'idcard',
+                          side,
+                        },
+                      ]);
+                    }}
                   />
                 )}
 
@@ -3113,6 +3583,7 @@ export default function App() {
                   <PdfStudio
                     docs={pdfDocs}
                     settings={pdfSettings}
+                    lang={lang}
                     t={t}
                     onAddDocs={(newDocs) =>
                       setPdfDocs((prev) => [...prev, ...newDocs])
@@ -3128,6 +3599,24 @@ export default function App() {
                       setPdfDocs((prev) => prev.filter((d) => d.id !== docId))
                     }
                     onChangeSettings={setPdfSettings}
+                    onImportWordFiles={async (files) => {
+                      await handleUploadMixedFiles(files);
+                    }}
+                    onRequestPasswordUnlock={(fileName, bytes) => {
+                      setPdfUnlockError(null);
+                      setPendingPdfUnlocks((prev) => [
+                        ...prev,
+                        {
+                          id: `lock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          fileName,
+                          bytes,
+                          target: 'pdf',
+                        },
+                      ]);
+                    }}
+                    onOpenPdfInAdobe={(doc) => {
+                      void handleOpenPdfInAdobe(doc);
+                    }}
                     onClear={() => setPdfDocs([])}
                   />
                 )}
@@ -3381,6 +3870,21 @@ export default function App() {
 
       {guideOpen && (
         <GuideModal t={t} onClose={() => setGuideOpen(false)} />
+      )}
+
+      {pendingPdfUnlocks.length > 0 && (
+        <PdfPasswordModal
+          fileName={pendingPdfUnlocks[0].fileName}
+          queueCount={pendingPdfUnlocks.length}
+          lang={lang}
+          submitting={pdfUnlockBusy}
+          errorMsg={pdfUnlockError}
+          onUnlock={(pw) => void handleUnlockPendingPdf(pw)}
+          onSkip={() => {
+            setPdfUnlockError(null);
+            setPendingPdfUnlocks((prev) => prev.slice(1));
+          }}
+        />
       )}
 
       {subModalOpen && shopAccount && (

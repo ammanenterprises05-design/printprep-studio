@@ -164,6 +164,87 @@
   transform: translateY(0.5px);
 }
 
+@keyframes sendReadyPulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 0 rgba(37, 99, 235, 0.48),
+      0 10px 26px -10px rgba(29, 78, 216, 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 8px rgba(37, 99, 235, 0),
+      0 14px 30px -8px rgba(29, 78, 216, 0.7);
+  }
+}
+
+.send-ready-pulse {
+  animation: sendReadyPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes revealStepIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.reveal-step {
+  animation: revealStepIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes arrowNudgeY {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(4px);
+  }
+}
+
+.arrow-nudge {
+  animation: arrowNudgeY 1.1s ease-in-out infinite;
+}
+
+@keyframes pickBtnGlowSky {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.55), 0 8px 18px -6px rgba(2, 132, 199, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(14, 165, 233, 0), 0 10px 22px -4px rgba(2, 132, 199, 0.65);
+  }
+}
+
+@keyframes pickBtnGlowRose {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55), 0 8px 18px -6px rgba(225, 29, 72, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(244, 63, 94, 0), 0 10px 22px -4px rgba(225, 29, 72, 0.65);
+  }
+}
+
+.pick-glow-sky {
+  animation: pickBtnGlowSky 1.9s ease-in-out infinite;
+}
+
+.pick-glow-rose {
+  animation: pickBtnGlowRose 1.9s ease-in-out 0.35s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .send-ready-pulse,
+  .reveal-step,
+  .arrow-nudge,
+  .pick-glow-sky,
+  .pick-glow-rose {
+    animation: none;
+  }
+}
+
 /* Print output rules: hide app UI, print exact A4/A3 sheets cleanly */
 @page {
   margin: 0;

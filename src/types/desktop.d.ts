@@ -27,6 +27,35 @@ export interface DesktopPrintOptions {
   color?: boolean;
 }
 
+export interface DesktopWordFilePayload {
+  fileName: string;
+  bytesBase64: string;
+}
+
+export interface DesktopWordConvertResult {
+  ok: boolean;
+  fileName?: string;
+  pdfBase64?: string;
+  engine?: 'word' | 'libreoffice';
+  error?: string;
+  message?: string;
+}
+
+export interface DesktopWordOpenResult {
+  ok: boolean;
+  savedPath?: string;
+  error?: string;
+  message?: string;
+}
+
+export interface DesktopPdfOpenResult {
+  ok: boolean;
+  viewer?: 'adobe' | 'default';
+  savedPath?: string;
+  error?: string;
+  message?: string;
+}
+
 export interface PrintPrepDesktopBridge {
   isDesktop: boolean;
   appVersion?: string;
@@ -39,6 +68,15 @@ export interface PrintPrepDesktopBridge {
   printToDevice?: (
     options: DesktopPrintOptions
   ) => Promise<{ ok: boolean; error?: string }>;
+  convertWordToPdf?: (
+    payload: DesktopWordFilePayload
+  ) => Promise<DesktopWordConvertResult>;
+  openWordFile?: (
+    payload: DesktopWordFilePayload
+  ) => Promise<DesktopWordOpenResult>;
+  openPdfExternal?: (
+    payload: DesktopWordFilePayload
+  ) => Promise<DesktopPdfOpenResult>;
   getDownloadsPath: () => Promise<string>;
   getAppUrl?: () => Promise<string>;
   saveAndLoadAppUrl?: (url: string) => Promise<string | null>;

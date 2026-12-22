@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('printprepDesktop', {
   isDesktop: true,
-  appVersion: '1.3.3',
+  appVersion: '1.3.5',
   onIncomingFile: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload);
@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('printprepDesktop', {
   },
   listPrinters: () => ipcRenderer.invoke('printprep:list-printers'),
   printToDevice: (options) => ipcRenderer.invoke('printprep:print-to-device', options),
+  convertWordToPdf: (payload) => ipcRenderer.invoke('printprep:convert-word-to-pdf', payload),
+  openWordFile: (payload) => ipcRenderer.invoke('printprep:open-word-file', payload),
+  openPdfExternal: (payload) => ipcRenderer.invoke('printprep:open-pdf-external', payload),
   getDownloadsPath: () => ipcRenderer.invoke('printprep:get-downloads-path'),
   getAppUrl: () => ipcRenderer.invoke('printprep:get-app-url'),
   saveAndLoadAppUrl: (url) => ipcRenderer.invoke('printprep:save-app-url', url),

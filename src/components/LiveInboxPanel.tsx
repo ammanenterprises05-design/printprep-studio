@@ -133,9 +133,9 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
             const suggested = inferSuggestedMode(job);
             const classified = classifyLiveFiles(job.files);
             const hasImagesOrPdf = job.files.some(
-              (f) => isImageLiveFile(f) || isPdfLiveFile(f)
+              (f) => isImageLiveFile(f) || isPdfLiveFile(f) || classified.wordFiles.includes(f)
             );
-            const hasPdf = job.files.some(isPdfLiveFile);
+            const hasPdf = job.files.some(isPdfLiveFile) || classified.wordFiles.length > 0;
             const hasExcel = job.files.some(isExcelLiveFile);
             const isLoading = loadingJobId === job.jobId;
 
@@ -145,6 +145,9 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                 : '',
               classified.pdfFiles.length > 0
                 ? `${classified.pdfFiles.length} PDF`
+                : '',
+              classified.wordFiles.length > 0
+                ? `${classified.wordFiles.length} Word`
                 : '',
               classified.photoFiles.length > 0
                 ? `${classified.photoFiles.length} Photo`

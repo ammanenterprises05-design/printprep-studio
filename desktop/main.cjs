@@ -1,5 +1,7 @@
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   BaseWindow,
@@ -19,7 +21,7 @@ const WHATSAPP_URL = 'https://web.whatsapp.com/';
 const CHROME_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
 
-const SUPPORTED_EXT_RE = /\.(jpe?g|png|webp|pdf|xlsx?|csv)$/i;
+const SUPPORTED_EXT_RE = /\.(jpe?g|png|webp|pdf|xlsx?|csv|docx?)$/i;
 const MAX_BRIDGE_BYTES = 25 * 1024 * 1024;
 const AUTH_POPUP_HOST_RE =
   /(^|\.)(accounts\.google\.com|firebaseapp\.com|googleusercontent\.com|gstatic\.com|apis\.google\.com)$/i;
@@ -33,6 +35,8 @@ const MIME_BY_EXT = {
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.xls': 'application/vnd.ms-excel',
   '.csv': 'text/csv',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
 };
 
 let mainWindow = null;
@@ -1028,6 +1032,292 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
     return { ok: result.ok, ...(result.error ? { error: result.error } : {}) };
   } finally {
     printCallInProgress = false;
+  }
+});
+
+function sanitizeWordExt(fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.doc') && !lower.endsWith('.docx')) return '.doc';
+  return '.docx';
+}
+
+function decodePayloadBuffer(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (typeof payload.bytesBase64 === 'string' && payload.bytesBase64.length > 0) {
+    return Buffer.from(payload.bytesBase64, 'base64');
+  }
+  if (Buffer.isBuffer(payload.bytes)) return payload.bytes;
+  if (payload.bytes instanceof Uint8Array) {
+    return Buffer.from(payload.bytes.buffer, payload.bytes.byteOffset, payload.bytes.byteLength);
+  }
+  return null;
+}
+
+function convertWithMsWord(inPath, outPath) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') {
+      resolve({ ok: false, error: 'WORD_NOT_FOUND', message: 'Not Windows' });
+      return;
+    }
+
+    const psScript = [
+      "$ErrorActionPreference = 'Stop'",
+      '$word = $null',
+      '$doc = $null',
+      'try {',
+      '  $inFile = $env:PP_IN_FILE',
+      '  $outFile = $env:PP_OUT_PDF',
+      '  $word = New-Object -ComObject Word.Application',
+      '  $word.Visible = $false',
+      '  $word.DisplayAlerts = 0',
+      '  $word.AutomationSecurity = 3',
+      "  $doc = $word.Documents.Open($inFile, $false, $true, $false, '__printprep_no_password__')",
+      '  $doc.ExportAsFixedFormat($outFile, 17)',
+      '} finally {',
+      '  if ($null -ne $doc) {',
+      '    try { $doc.Close([ref]0) | Out-Null } catch { try { $doc.Close(0) | Out-Null } catch {} }',
+      '    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } catch {}',
+      '  }',
+      '  if ($null -ne $word) {',
+      '    try { $word.Quit([ref]0) | Out-Null } catch { try { $word.Quit(0) | Out-Null } catch {} }',
+      '    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) } catch {}',
+      '  }',
+      '  [GC]::Collect()',
+      '  [GC]::WaitForPendingFinalizers()',
+      '}',
+    ].join('; ');
+
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      {
+        env: { ...process.env, PP_IN_FILE: inPath, PP_OUT_PDF: outPath },
+        timeout: 60_000,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+      },
+      (err, _stdout, stderr) => {
+        if (err) {
+          const msg = `${stderr || ''} ${err.message || ''}`.trim();
+          if (/password/i.test(msg)) {
+            resolve({ ok: false, error: 'WORD_PASSWORD_PROTECTED', message: msg.slice(0, 200) });
+            return;
+          }
+          if (/Retrieving the COM class factory|80040154|Cannot create ActiveX/i.test(msg)) {
+            resolve({ ok: false, error: 'WORD_NOT_FOUND', message: msg.slice(0, 200) });
+            return;
+          }
+          resolve({ ok: false, error: 'WORD_CONVERT_FAILED', message: msg.slice(0, 200) });
+          return;
+        }
+        if (!fs.existsSync(outPath)) {
+          resolve({ ok: false, error: 'WORD_CONVERT_FAILED', message: 'PDF output missing' });
+          return;
+        }
+        resolve({ ok: true, engine: 'word' });
+      }
+    );
+  });
+}
+
+function findLibreOfficeBinary() {
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+          'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
+          'soffice.exe',
+        ]
+      : ['soffice', '/Applications/LibreOffice.app/Contents/MacOS/soffice'];
+  for (const bin of candidates) {
+    if (bin.includes(path.sep) || bin.includes('/')) {
+      if (fs.existsSync(bin)) return bin;
+    } else {
+      return bin;
+    }
+  }
+  return null;
+}
+
+function convertWithLibreOffice(inPath, outDir, expectedOutPath) {
+  return new Promise((resolve) => {
+    const bin = findLibreOfficeBinary();
+    if (!bin) {
+      resolve({ ok: false, error: 'WORD_NOT_FOUND', message: 'LibreOffice not found' });
+      return;
+    }
+    execFile(
+      bin,
+      ['--headless', '--convert-to', 'pdf', '--outdir', outDir, inPath],
+      { timeout: 60_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+      (err, _stdout, stderr) => {
+        if (err || !fs.existsSync(expectedOutPath)) {
+          resolve({
+            ok: false,
+            error: 'WORD_CONVERT_FAILED',
+            message: String(stderr || (err && err.message) || 'LibreOffice failed').slice(0, 200),
+          });
+          return;
+        }
+        resolve({ ok: true, engine: 'libreoffice' });
+      }
+    );
+  });
+}
+
+ipcMain.handle('printprep:convert-word-to-pdf', async (_event, payload) => {
+  const rawBuffer = decodePayloadBuffer(payload);
+  if (!rawBuffer || rawBuffer.byteLength === 0 || rawBuffer.byteLength > MAX_BRIDGE_BYTES) {
+    return { ok: false, error: 'INVALID_WORD_FILE' };
+  }
+
+  const origName = String((payload && payload.fileName) || 'document.docx');
+  const ext = sanitizeWordExt(origName);
+  const baseTitle = path.basename(origName, path.extname(origName)).trim() || 'document';
+  const tempDir = path.join(os.tmpdir(), 'printprep-word');
+  const token = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const inPath = path.join(tempDir, `job-${token}${ext}`);
+  const outPath = path.join(tempDir, `job-${token}.pdf`);
+
+  try {
+    await fs.promises.mkdir(tempDir, { recursive: true });
+    await fs.promises.writeFile(inPath, rawBuffer);
+
+    let conv = await convertWithMsWord(inPath, outPath);
+    if (!conv.ok && conv.error !== 'WORD_PASSWORD_PROTECTED') {
+      const fallback = await convertWithLibreOffice(inPath, tempDir, outPath);
+      if (fallback.ok) {
+        conv = fallback;
+      }
+    }
+
+    if (!conv.ok) {
+      return {
+        ok: false,
+        error: conv.error || 'WORD_CONVERT_FAILED',
+        ...(conv.message ? { message: conv.message } : {}),
+      };
+    }
+
+    const pdfBuffer = await fs.promises.readFile(outPath);
+    if (pdfBuffer.byteLength === 0) {
+      return { ok: false, error: 'WORD_CONVERT_FAILED', message: 'Empty PDF output' };
+    }
+
+    return {
+      ok: true,
+      fileName: `${baseTitle}.pdf`,
+      pdfBase64: pdfBuffer.toString('base64'),
+      engine: conv.engine,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'WORD_CONVERT_FAILED',
+      message: err instanceof Error ? err.message.slice(0, 200) : 'Conversion error',
+    };
+  } finally {
+    await Promise.allSettled([
+      fs.promises.unlink(inPath),
+      fs.promises.unlink(outPath),
+    ]);
+  }
+});
+
+ipcMain.handle('printprep:open-word-file', async (_event, payload) => {
+  const rawBuffer = decodePayloadBuffer(payload);
+  if (!rawBuffer || rawBuffer.byteLength === 0 || rawBuffer.byteLength > MAX_BRIDGE_BYTES) {
+    return { ok: false, error: 'INVALID_WORD_FILE' };
+  }
+  const origName = String((payload && payload.fileName) || 'document.docx');
+  const ext = sanitizeWordExt(origName);
+  const safeStem =
+    path
+      .basename(origName, path.extname(origName))
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .trim()
+      .slice(0, 100) || 'document';
+  const downloadsDir = getDownloadsDir();
+  const savePath = getUniqueFilePath(downloadsDir, `${safeStem}${ext}`);
+  try {
+    await fs.promises.mkdir(downloadsDir, { recursive: true });
+    await fs.promises.writeFile(savePath, rawBuffer);
+    const openErr = await shell.openPath(savePath);
+    if (openErr) {
+      return { ok: false, error: 'OPEN_FAILED', message: openErr, savedPath: savePath };
+    }
+    return { ok: true, savedPath: savePath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'OPEN_FAILED',
+      message: err instanceof Error ? err.message : 'Save failed',
+    };
+  }
+});
+
+function findAdobeReaderBinary() {
+  if (process.platform !== 'win32') return null;
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const candidates = [
+    path.join(programFiles, 'Adobe', 'Acrobat DC', 'Acrobat', 'Acrobat.exe'),
+    path.join(programFilesX86, 'Adobe', 'Acrobat Reader DC', 'Reader', 'AcroRd32.exe'),
+    path.join(programFiles, 'Adobe', 'Acrobat Reader DC', 'Reader', 'AcroRd32.exe'),
+    path.join(programFilesX86, 'Adobe', 'Acrobat', 'Acrobat', 'Acrobat.exe'),
+    path.join(programFiles, 'Adobe', 'Acrobat', 'Acrobat', 'Acrobat.exe'),
+    path.join(programFilesX86, 'Adobe', 'Reader 11.0', 'Reader', 'AcroRd32.exe'),
+  ];
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+ipcMain.handle('printprep:open-pdf-external', async (_event, payload) => {
+  const rawBuffer = decodePayloadBuffer(payload);
+  if (!rawBuffer || rawBuffer.byteLength === 0 || rawBuffer.byteLength > MAX_BRIDGE_BYTES) {
+    return { ok: false, error: 'INVALID_PDF_FILE' };
+  }
+  const origName = String((payload && payload.fileName) || 'certificate.pdf');
+  const safeStem =
+    path
+      .basename(origName, path.extname(origName))
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .trim()
+      .slice(0, 100) || 'certificate';
+  const downloadsDir = getDownloadsDir();
+  const savePath = getUniqueFilePath(downloadsDir, `${safeStem}.pdf`);
+  try {
+    await fs.promises.mkdir(downloadsDir, { recursive: true });
+    await fs.promises.writeFile(savePath, rawBuffer);
+
+    const adobeBin = findAdobeReaderBinary();
+    if (adobeBin) {
+      try {
+        const child = spawn(adobeBin, [savePath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        child.unref();
+        return { ok: true, viewer: 'adobe', savedPath: savePath };
+      } catch {
+        // Fall through to OS default PDF viewer
+      }
+    }
+
+    const openErr = await shell.openPath(savePath);
+    if (openErr) {
+      return { ok: false, error: 'OPEN_FAILED', message: openErr, savedPath: savePath };
+    }
+    return { ok: true, viewer: 'default', savedPath: savePath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'OPEN_FAILED',
+      message: err instanceof Error ? err.message : 'Save failed',
+    };
   }
 });
 
