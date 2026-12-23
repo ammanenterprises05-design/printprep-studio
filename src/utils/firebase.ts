@@ -12,7 +12,6 @@ import {
   doc,
   enableNetwork,
   getDoc,
-  getDocFromServer,
   getDocs,
   initializeFirestore,
   limit,
@@ -232,17 +231,6 @@ export const DEFAULT_SHOP_RATES: Omit<ShopPrintRates, 'shopUid' | 'updatedAtMs'>
   photoSheetRateInr: 40,
   ratesConfigured: false,
 };
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
 
 export enum OperationType {
   CREATE = 'create',

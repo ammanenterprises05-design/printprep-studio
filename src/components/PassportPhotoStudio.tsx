@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { lazy, Suspense, useRef, useState } from 'react';
 import {
   Camera,
   Crop,
@@ -6,6 +6,7 @@ import {
   Minus,
   Plus,
   RotateCw,
+  Shirt,
   Trash2,
   Upload,
   Wand2,
@@ -33,6 +34,12 @@ import {
 import { computePassportLayoutPlan } from '../utils/pdfTools';
 import { CropPreviewModal } from './CropPreviewModal';
 
+const PassportEnhanceModal = lazy(() =>
+  import('./PassportEnhanceModal').then((m) => ({
+    default: m.PassportEnhanceModal,
+  }))
+);
+
 interface PassportPhotoStudioProps {
   photos: PhotoItem[];
   settings: PassportPhotoSettings;
@@ -54,6 +61,7 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [enhancingPhotoId, setEnhancingPhotoId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const totalCopies = photos.reduce((sum, p) => sum + Math.max(1, p.copies), 0);
@@ -188,6 +196,7 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
   };
 
   const editingPhoto = photos.find((p) => p.id === editingPhotoId) ?? null;
+  const enhancingPhoto = photos.find((p) => p.id === enhancingPhotoId) ?? null;
 
   return (
     <div className="space-y-5">
@@ -474,6 +483,20 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => setEnhancingPhotoId(photo.id)}
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                          photo.passportEnhance &&
+                          (photo.passportEnhance.bgColor !== 'original' ||
+                            photo.passportEnhance.suitId !== 'none')
+                            ? 'border-indigo-700 bg-indigo-700 text-white'
+                            : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                        }`}
+                      >
+                        <Shirt className="h-3 w-3" />
+                        <span>{lang === 'ta' ? 'BG / கோட்' : 'BG / Coat'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void toggleAutoColorPhoto(photo)}
                         className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
                           photo.transform.autoColor
@@ -684,6 +707,48 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
             setEditingPhotoId(null);
           }}
         />
+      )}
+      {enhancingPhoto && (
+        <Suspense fallback={null}>
+          <PassportEnhanceModal
+            sourceDataUrl={
+              enhancingPhoto.originalSourceDataUrl ?? enhancingPhoto.sourceDataUrl
+            }
+            fileName={enhancingPhoto.fileName}
+            initialEnhance={enhancingPhoto.passportEnhance}
+            lang={lang}
+            onClose={() => setEnhancingPhotoId(null)}
+            onApply={async (enhancedDataUrl, nextOptions) => {
+              const originalRaw =
+                enhancingPhoto.originalSourceDataUrl ?? enhancingPhoto.sourceDataUrl;
+              const isReset =
+                nextOptions.bgColor === 'original' && nextOptions.suitId === 'none';
+              const nextSource = isReset ? originalRaw : enhancedDataUrl;
+              const nextPreview = await renderTransformedImage(
+                nextSource,
+                enhancingPhoto.transform,
+                1600
+              );
+              const img = await loadImageElement(nextSource);
+              onChangePhotos(
+                photos.map((p) =>
+                  p.id === enhancingPhoto.id
+                    ? {
+                        ...p,
+                        originalSourceDataUrl: originalRaw,
+                        sourceDataUrl: nextSource,
+                        naturalWidth: img.width,
+                        naturalHeight: img.height,
+                        croppedPreviewUrl: nextPreview,
+                        passportEnhance: isReset ? undefined : nextOptions,
+                      }
+                    : p
+                )
+              );
+              setEnhancingPhotoId(null);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

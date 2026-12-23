@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   Camera,
   Check,
   ClipboardPaste,
+  Copy,
   CreditCard,
   FileSpreadsheet,
   FileText,
@@ -21,6 +22,7 @@ import {
   MessageCircle,
   Phone,
   Play,
+  Printer,
   QrCode,
   Shield,
   Store,
@@ -87,6 +89,7 @@ import {
   buildMultiPdfA4Sheets,
   buildPassportPhotoSheets,
   buildPhotoA4Sheets,
+  detectPdfPaperSize,
   exportActiveModesToZipBlob,
   exportSheetsToPdfBlob,
   loadPdfWithSignatureInfo,
@@ -102,27 +105,68 @@ import { ExcelStudio } from './components/ExcelStudio';
 import { PassportPhotoStudio } from './components/PassportPhotoStudio';
 import { PhotoStudio } from './components/PhotoStudio';
 import { A4PreviewPanel } from './components/A4PreviewPanel';
-import { GuideModal } from './components/GuideModal';
-import {
-  PrintModal,
-  type PrintEarningSubmission,
+import type {
+  DuplexPrintOption,
+  PrintEarningSubmission,
 } from './components/PrintModal';
-import { PaymentConfirmModal } from './components/PaymentConfirmModal';
-import { PdfPasswordModal } from './components/PdfPasswordModal';
 import { AuthGate } from './components/AuthGate';
 import { LandingPage } from './components/LandingPage';
-import { SubscriptionModal } from './components/SubscriptionModal';
-import { AdminPanel } from './components/AdminPanel';
-import { ShopOnboardingModal } from './components/ShopOnboardingModal';
-import {
-  BatchExportModal,
-  type ActiveModeSummary,
-} from './components/BatchExportModal';
-import { CustomerSendPage } from './components/CustomerSendPage';
+import type { ActiveModeSummary } from './components/BatchExportModal';
 import { LiveInboxPanel } from './components/LiveInboxPanel';
-import { ShopQrModal } from './components/ShopQrModal';
-import { ShopEarningsModal } from './components/ShopEarningsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const GuideModal = lazy(() =>
+  import('./components/GuideModal').then((m) => ({ default: m.GuideModal }))
+);
+const PrintModal = lazy(() =>
+  import('./components/PrintModal').then((m) => ({ default: m.PrintModal }))
+);
+const PaymentConfirmModal = lazy(() =>
+  import('./components/PaymentConfirmModal').then((m) => ({
+    default: m.PaymentConfirmModal,
+  }))
+);
+const PdfPasswordModal = lazy(() =>
+  import('./components/PdfPasswordModal').then((m) => ({
+    default: m.PdfPasswordModal,
+  }))
+);
+const SubscriptionModal = lazy(() =>
+  import('./components/SubscriptionModal').then((m) => ({
+    default: m.SubscriptionModal,
+  }))
+);
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+const ShopOnboardingModal = lazy(() =>
+  import('./components/ShopOnboardingModal').then((m) => ({
+    default: m.ShopOnboardingModal,
+  }))
+);
+const BatchExportModal = lazy(() =>
+  import('./components/BatchExportModal').then((m) => ({
+    default: m.BatchExportModal,
+  }))
+);
+const CustomerSendPage = lazy(() =>
+  import('./components/CustomerSendPage').then((m) => ({
+    default: m.CustomerSendPage,
+  }))
+);
+const ShopQrModal = lazy(() =>
+  import('./components/ShopQrModal').then((m) => ({ default: m.ShopQrModal }))
+);
+const ShopEarningsModal = lazy(() =>
+  import('./components/ShopEarningsModal').then((m) => ({
+    default: m.ShopEarningsModal,
+  }))
+);
+const XeroxCounterModal = lazy(() =>
+  import('./components/XeroxCounterModal').then((m) => ({
+    default: m.XeroxCounterModal,
+  }))
+);
 import {
   clearCustomerPwaMode,
   isCustomerPwaMode,
@@ -195,6 +239,28 @@ export default function App() {
     remainingActiveAfterThis: AppMode[];
   } | null>(null);
   const [savingPendingPayment, setSavingPendingPayment] = useState(false);
+  const [pendingDuplexJob, setPendingDuplexJob] = useState<{
+    allSheets: PreparedA4Sheet[];
+    reverseEven: boolean;
+    autoClearAfterPrint: boolean;
+    printedMode: AppMode;
+    wasBatchAll: boolean;
+    remainingActiveAfterThis: AppMode[];
+    billSnapshot: {
+      amountInr: number;
+      colorMode: 'color' | 'bw';
+      sheetCount: number;
+      category: PrintEarningCategory;
+      itemSummary: string;
+      customerName: string;
+      source: 'qr' | 'studio';
+      autoClearAfterPrint: boolean;
+      printedMode: AppMode;
+      wasBatchAll: boolean;
+      remainingActiveAfterThis: AppMode[];
+    } | null;
+  } | null>(null);
+  const [duplexPrintingStep2, setDuplexPrintingStep2] = useState(false);
   const mixedFileInputRef = useRef<HTMLInputElement>(null);
 
   // Auth, 3-Day Trial, Subscription, Shop Rates & Admin State
@@ -211,6 +277,7 @@ export default function App() {
   const [todayEarningsTotal, setTodayEarningsTotal] = useState<number>(0);
   const [earningsModalOpen, setEarningsModalOpen] = useState(false);
   const [earningsModalTab, setEarningsModalTab] = useState<'report' | 'rates'>('report');
+  const [xeroxModalOpen, setXeroxModalOpen] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [activeDeviceId, setActiveDeviceId] = useState<string>('');
@@ -307,12 +374,42 @@ export default function App() {
 
   // 2. Multi-PDF Selector State
   const [pdfDocs, setPdfDocs] = useState<PdfDocumentItem[]>([]);
+  const checkedPaperDocIdsRef = useRef<Set<string>>(new Set());
   const [pdfSettings, setPdfSettings] = useState<PdfSettings>({
     pagesPerSheet: 1,
     filter: 'original',
     trimMarginPct: 0,
     showBorders: false,
   });
+
+  // Auto-detect A3 PDFs from ANY source (upload, WhatsApp, QR, unlock) without fighting manual A4 override
+  useEffect(() => {
+    const activeIds = new Set(pdfDocs.map((d) => d.id));
+    for (const id of checkedPaperDocIdsRef.current) {
+      if (!activeIds.has(id)) {
+        checkedPaperDocIdsRef.current.delete(id);
+      }
+    }
+
+    let foundA3 = false;
+    for (const docItem of pdfDocs) {
+      if (checkedPaperDocIdsRef.current.has(docItem.id)) continue;
+      checkedPaperDocIdsRef.current.add(docItem.id);
+      if (detectPdfPaperSize(docItem.pages) === 'A3') {
+        foundA3 = true;
+      }
+    }
+
+    if (foundA3 && paperSize !== 'A3') {
+      setPaperSize('A3');
+      setBillToast(
+        lang === 'ta'
+          ? 'A3 PDF கண்டறியப்பட்டது · A3-க்கு மாற்றப்பட்டது'
+          : 'A3 PDF detected · Switched to A3'
+      );
+      setTimeout(() => setBillToast(null), 3500);
+    }
+  }, [pdfDocs, paperSize, lang]);
 
   // 3. Excel State
   const [excelFileName, setExcelFileName] = useState('');
@@ -403,17 +500,27 @@ export default function App() {
     setProfileLoading(true);
     setProfileLoadError(null);
     try {
-      const [adminFlag, ensured, cfg, loadedRates] = await Promise.all([
+      // Kick off secondary reads in parallel without blocking Studio open / login speed
+      const cfgPromise = getAppConfig();
+      const ratesPromise = getShopRates(user.uid);
+      void cfgPromise
+        .then((cfg) => {
+          if (!isMounted || isMounted()) setAppConfig(cfg);
+        })
+        .catch(() => {});
+      void ratesPromise
+        .then((loadedRates) => {
+          if (!isMounted || isMounted()) setShopRates(loadedRates);
+        })
+        .catch(() => {});
+
+      const [adminFlag, ensured] = await Promise.all([
         checkIsAdmin(user),
         ensureShopAccount(user),
-        getAppConfig(),
-        getShopRates(user.uid),
       ]);
       if (isMounted && !isMounted()) return;
       setIsAdmin(adminFlag);
       setShopAccount(ensured.shop);
-      setAppConfig(cfg);
-      setShopRates(loadedRates);
       if (!adminFlag) {
         const claim = await claimDeviceSession(user.uid, ensured.shop.maxDevices || 1);
         if (isMounted && !isMounted()) return;
@@ -1329,66 +1436,17 @@ export default function App() {
     }
   };
 
-  const handleExecutePrint = (
-    processedSheets: PreparedA4Sheet[],
-    autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission
+  const runSystemPrintWithRetry = (
+    sheetsToPrint: PreparedA4Sheet[],
+    onAfterPrint: () => void
   ) => {
-    const printedMode = mode;
-    const wasBatchAll = printModalIsBatchAll;
-    const remainingActiveAfterThis = (
-      ['idcard', 'passport', 'pdf', 'excel', 'photos'] as AppMode[]
-    ).filter((m) => {
-      if (m === printedMode) return false;
-      if (m === 'idcard') return Boolean(idFront || idBack);
-      if (m === 'passport') return passportPhotos.length > 0;
-      if (m === 'pdf') return pdfDocs.some((d) => d.pages.some((p) => p.selected));
-      if (m === 'excel') return Boolean(excelSheets[activeExcelIdx]?.rows.length);
-      return photos.length > 0;
-    });
-
-    // Snapshot billing details now; the Payment Confirmation modal opens ONLY after Windows print closes
-    const billSnapshot =
-      earning && shopAccount
-        ? (() => {
-            const bill = getBillForPrintModal(earning.colorMode, earning.copies);
-            return {
-              amountInr: earning.amountInr,
-              colorMode: earning.colorMode,
-              sheetCount: bill.sheetCount,
-              category: bill.category,
-              itemSummary: bill.summary,
-              customerName:
-                activeJobCustomerName || allottedSourceLabel || 'Walk-in Customer',
-              source: (activeJobCustomerName ? 'qr' : 'studio') as 'qr' | 'studio',
-              autoClearAfterPrint,
-              printedMode,
-              wasBatchAll,
-              remainingActiveAfterThis,
-            };
-          })()
-        : null;
-
-    setPrintSheets(processedSheets);
-    setPrintModalOpen(false);
-    setPrintModalSheets(null);
-    setPrintModalIsBatchAll(false);
-
+    setPrintSheets(sheetsToPrint);
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
       setPrintSheets(null);
-      if (billSnapshot) {
-        setPendingPayment(billSnapshot);
-      } else {
-        finalizeAfterPrint({
-          autoClearAfterPrint,
-          printedMode,
-          wasBatchAll,
-          remainingActiveAfterThis,
-        });
-      }
+      onAfterPrint();
     };
 
     // For system print options dialog (non-silent), invoke renderer window.print() directly
@@ -1422,7 +1480,142 @@ export default function App() {
       } else {
         window.removeEventListener('beforeprint', onBeforePrint);
       }
-    }, processedSheets.length);
+    }, sheetsToPrint.length);
+  };
+
+  const handlePrintDuplexEven = () => {
+    const job = pendingDuplexJob;
+    if (!job) return;
+    const evenSheets = job.allSheets.filter((_, idx) => idx % 2 === 1);
+    const orderedEven = job.reverseEven ? [...evenSheets].reverse() : evenSheets;
+    // For odd total page counts (e.g. 5 pages) when reversed face-up, prepend a blank back page
+    // so page 5's back stays empty and page 4 lands cleanly behind page 3!
+    const backSheets: PreparedA4Sheet[] =
+      job.reverseEven && job.allSheets.length % 2 === 1 && job.allSheets[0]
+        ? [
+            {
+              id: `duplex-blank-${Date.now()}`,
+              label: 'Blank Back Page',
+              dataUrl:
+                'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+              orientation: job.allSheets[job.allSheets.length - 1].orientation,
+              paperSize: job.allSheets[job.allSheets.length - 1].paperSize,
+            },
+            ...orderedEven,
+          ]
+        : orderedEven;
+
+    setDuplexPrintingStep2(true);
+    runSystemPrintWithRetry(backSheets, () => {
+      setDuplexPrintingStep2(false);
+      setPendingDuplexJob(null);
+      if (job.billSnapshot) {
+        setPendingPayment(job.billSnapshot);
+      } else {
+        finalizeAfterPrint({
+          autoClearAfterPrint: job.autoClearAfterPrint,
+          printedMode: job.printedMode,
+          wasBatchAll: job.wasBatchAll,
+          remainingActiveAfterThis: job.remainingActiveAfterThis,
+        });
+      }
+    });
+  };
+
+  const handleSkipDuplexEven = () => {
+    const job = pendingDuplexJob;
+    setPendingDuplexJob(null);
+    setDuplexPrintingStep2(false);
+    if (!job) return;
+    if (job.billSnapshot) {
+      setPendingPayment(job.billSnapshot);
+    } else {
+      finalizeAfterPrint({
+        autoClearAfterPrint: job.autoClearAfterPrint,
+        printedMode: job.printedMode,
+        wasBatchAll: job.wasBatchAll,
+        remainingActiveAfterThis: job.remainingActiveAfterThis,
+      });
+    }
+  };
+
+  const handleExecutePrint = (
+    processedSheets: PreparedA4Sheet[],
+    autoClearAfterPrint: boolean,
+    earning?: PrintEarningSubmission,
+    duplex?: DuplexPrintOption
+  ) => {
+    const printedMode = mode;
+    const wasBatchAll = printModalIsBatchAll;
+    const remainingActiveAfterThis = (
+      ['idcard', 'pdf', 'excel', 'photos', 'passport'] as AppMode[]
+    ).filter((m) => {
+      if (m === printedMode) return false;
+      if (m === 'idcard') return Boolean(idFront || idBack);
+      if (m === 'pdf') return pdfDocs.some((d) => d.pages.some((p) => p.selected));
+      if (m === 'excel') return Boolean(excelSheets[activeExcelIdx]?.rows.length);
+      if (m === 'photos') return photos.length > 0;
+      return passportPhotos.length > 0;
+    });
+
+    // Snapshot billing details now; the Payment Confirmation modal opens ONLY after Windows print closes
+    const billSnapshot =
+      earning && shopAccount
+        ? (() => {
+            const bill = getBillForPrintModal(earning.colorMode, earning.copies);
+            return {
+              amountInr: earning.amountInr,
+              colorMode: earning.colorMode,
+              sheetCount: bill.sheetCount,
+              category: bill.category,
+              itemSummary: bill.summary,
+              customerName:
+                activeJobCustomerName || allottedSourceLabel || 'Walk-in Customer',
+              source: (activeJobCustomerName ? 'qr' : 'studio') as 'qr' | 'studio',
+              autoClearAfterPrint,
+              printedMode,
+              wasBatchAll,
+              remainingActiveAfterThis,
+            };
+          })()
+        : null;
+
+    setPrintModalOpen(false);
+    setPrintModalSheets(null);
+    setPrintModalIsBatchAll(false);
+
+    // Manual Duplex Step 1: print ONLY Odd pages first and keep files + billing deferred until Step 2 finishes!
+    if (duplex?.enabled && processedSheets.length >= 2) {
+      const oddSheets = processedSheets.filter((_, idx) => idx % 2 === 0);
+      const job = {
+        allSheets: processedSheets,
+        reverseEven: duplex.reverseEven,
+        autoClearAfterPrint,
+        printedMode,
+        wasBatchAll,
+        remainingActiveAfterThis,
+        billSnapshot,
+      };
+      setDuplexPrintingStep2(true);
+      runSystemPrintWithRetry(oddSheets, () => {
+        setDuplexPrintingStep2(false);
+        setPendingDuplexJob(job);
+      });
+      return;
+    }
+
+    runSystemPrintWithRetry(processedSheets, () => {
+      if (billSnapshot) {
+        setPendingPayment(billSnapshot);
+      } else {
+        finalizeAfterPrint({
+          autoClearAfterPrint,
+          printedMode,
+          wasBatchAll,
+          remainingActiveAfterThis,
+        });
+      }
+    });
   };
 
   const triggerBrowserPrint = (
@@ -1496,7 +1689,7 @@ export default function App() {
     }
   };
 
-  // Compute active modes in requested order: ID Card -> Passport -> PDF -> Excel -> Photos
+  // Compute active modes in requested order: ID Card -> PDF -> Excel -> Photos -> Passport
   const hasIdCard = Boolean(idFront || idBack);
   const hasPassport = passportPhotos.length > 0;
   const selectedPdfCount = pdfDocs.reduce(
@@ -1539,14 +1732,6 @@ export default function App() {
       active: hasIdCard,
     },
     {
-      modeKey: 'passport',
-      title: t.tabPassport,
-      detail: hasPassport
-        ? `${passportPhotos.length} photo(s) · ${passportSettings.sheetSize}`
-        : '—',
-      active: hasPassport,
-    },
-    {
       modeKey: 'pdf',
       title: t.tabPdf,
       detail: hasPdf
@@ -1568,6 +1753,14 @@ export default function App() {
       detail: hasPhotos ? `${photos.length} photo(s)` : '—',
       active: hasPhotos,
     },
+    {
+      modeKey: 'passport',
+      title: t.tabPassport,
+      detail: hasPassport
+        ? `${passportPhotos.length} photo(s) · ${passportSettings.sheetSize}`
+        : '—',
+      active: hasPassport,
+    },
   ];
   const activeModesCount = activeModesList.filter((m) => m.active).length;
 
@@ -1578,11 +1771,6 @@ export default function App() {
       if (hasIdCard) {
         combined.push(
           ...(await buildIdCardA4Sheets(idFront, idBack, idSettings, paperSize))
-        );
-      }
-      if (hasPassport) {
-        combined.push(
-          ...(await buildPassportPhotoSheets(passportPhotos, passportSettings))
         );
       }
       if (hasPdf) {
@@ -1598,6 +1786,11 @@ export default function App() {
       if (hasPhotos) {
         combined.push(
           ...(await buildPhotoA4Sheets(photos, photoSettings, paperSize))
+        );
+      }
+      if (hasPassport) {
+        combined.push(
+          ...(await buildPassportPhotoSheets(passportPhotos, passportSettings))
         );
       }
       if (combined.length > 0) {
@@ -1624,20 +1817,13 @@ export default function App() {
       );
       entries.push({ modeKey: 'idcard', folderName: '01_ID_Card', sheets });
     }
-    if (selectedModes.includes('passport') && hasPassport) {
-      const sheets = await buildPassportPhotoSheets(
-        passportPhotos,
-        passportSettings
-      );
-      entries.push({ modeKey: 'passport', folderName: '02_Passport_Print', sheets });
-    }
     if (selectedModes.includes('pdf') && hasPdf) {
       const sheets = await buildMultiPdfA4Sheets(
         pdfDocs,
         pdfSettings,
         paperSize
       );
-      entries.push({ modeKey: 'pdf', folderName: '03_PDF_Pages', sheets });
+      entries.push({ modeKey: 'pdf', folderName: '02_PDF_Pages', sheets });
     }
     if (selectedModes.includes('excel') && hasExcel && activeExcelSheet) {
       const sheets = buildExcelA4Sheets(
@@ -1645,7 +1831,7 @@ export default function App() {
         excelSettings,
         paperSize
       );
-      entries.push({ modeKey: 'excel', folderName: '04_Excel_Fit', sheets });
+      entries.push({ modeKey: 'excel', folderName: '03_Excel_Fit', sheets });
     }
     if (selectedModes.includes('photos') && hasPhotos) {
       const sheets = await buildPhotoA4Sheets(
@@ -1653,7 +1839,14 @@ export default function App() {
         photoSettings,
         paperSize
       );
-      entries.push({ modeKey: 'photos', folderName: '05_Photos', sheets });
+      entries.push({ modeKey: 'photos', folderName: '04_Photos', sheets });
+    }
+    if (selectedModes.includes('passport') && hasPassport) {
+      const sheets = await buildPassportPhotoSheets(
+        passportPhotos,
+        passportSettings
+      );
+      entries.push({ modeKey: 'passport', folderName: '05_Passport_Print', sheets });
     }
 
     const zipBlob = await exportActiveModesToZipBlob(entries, paperSize, format);
@@ -2742,14 +2935,22 @@ export default function App() {
   // Gate 0: Customer Mobile Scan & Send Route (No Login, No PIN, Name + Files only)
   if (customerRouteParams) {
     return (
-      <CustomerSendPage
-        deskCode={customerRouteParams.deskCode}
-        shopName={customerRouteParams.shopName}
-        whatsappPhone={customerRouteParams.whatsappPhone}
-        lang={lang}
-        onChangeLang={setLang}
-        onSwitchToShopLogin={handleSwitchToShopLogin}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9]">
+            <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-700 border-t-transparent" />
+          </div>
+        }
+      >
+        <CustomerSendPage
+          deskCode={customerRouteParams.deskCode}
+          shopName={customerRouteParams.shopName}
+          whatsappPhone={customerRouteParams.whatsappPhone}
+          lang={lang}
+          onChangeLang={setLang}
+          onSwitchToShopLogin={handleSwitchToShopLogin}
+        />
+      </Suspense>
     );
   }
 
@@ -2768,14 +2969,22 @@ export default function App() {
 
     if (sharedFallbackDesk) {
       return (
-        <CustomerSendPage
-          deskCode={sharedFallbackDesk.deskCode}
-          shopName={sharedFallbackDesk.shopName}
-          whatsappPhone={sharedFallbackDesk.whatsappPhone}
-          lang={lang}
-          onChangeLang={setLang}
-          onSwitchToShopLogin={handleSwitchToShopLogin}
-        />
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9]">
+              <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-700 border-t-transparent" />
+            </div>
+          }
+        >
+          <CustomerSendPage
+            deskCode={sharedFallbackDesk.deskCode}
+            shopName={sharedFallbackDesk.shopName}
+            whatsappPhone={sharedFallbackDesk.whatsappPhone}
+            lang={lang}
+            onChangeLang={setLang}
+            onSwitchToShopLogin={handleSwitchToShopLogin}
+          />
+        </Suspense>
       );
     }
 
@@ -2810,14 +3019,22 @@ export default function App() {
   // Gate 0C: Installed Customer PWA Home Screen launch -> open last scanned shop directly
   if (customerHomeDesk) {
     return (
-      <CustomerSendPage
-        deskCode={customerHomeDesk.deskCode}
-        shopName={customerHomeDesk.shopName}
-        whatsappPhone={customerHomeDesk.whatsappPhone}
-        lang={lang}
-        onChangeLang={setLang}
-        onSwitchToShopLogin={handleSwitchToShopLogin}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9]">
+            <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-700 border-t-transparent" />
+          </div>
+        }
+      >
+        <CustomerSendPage
+          deskCode={customerHomeDesk.deskCode}
+          shopName={customerHomeDesk.shopName}
+          whatsappPhone={customerHomeDesk.whatsappPhone}
+          lang={lang}
+          onChangeLang={setLang}
+          onSwitchToShopLogin={handleSwitchToShopLogin}
+        />
+      </Suspense>
     );
   }
 
@@ -2993,27 +3210,43 @@ export default function App() {
   // Gate 3: Collect Name, Shop Name, Mobile Number & Address after login (for shops)
   if (!isAdmin && shopAccount && !shopAccount.profileCompleted) {
     return (
-      <ShopOnboardingModal
-        shop={shopAccount}
-        lang={lang}
-        onChangeLang={setLang}
-        t={t}
-        onCompleted={setShopAccount}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9]">
+            <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-700 border-t-transparent" />
+          </div>
+        }
+      >
+        <ShopOnboardingModal
+          shop={shopAccount}
+          lang={lang}
+          onChangeLang={setLang}
+          t={t}
+          onCompleted={setShopAccount}
+        />
+      </Suspense>
     );
   }
 
   // Gate 4: Trial Expired / Account Suspended wall (non-admin shops)
   if (!access.allowed && shopAccount) {
     return (
-      <SubscriptionModal
-        shop={shopAccount}
-        access={access}
-        config={appConfig}
-        lockedMode={true}
-        t={t}
-        onShopUpdated={setShopAccount}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9]">
+            <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-700 border-t-transparent" />
+          </div>
+        }
+      >
+        <SubscriptionModal
+          shop={shopAccount}
+          access={access}
+          config={appConfig}
+          lockedMode={true}
+          t={t}
+          onShopUpdated={setShopAccount}
+        />
+      </Suspense>
     );
   }
 
@@ -3099,28 +3332,38 @@ export default function App() {
 
             <div className="flex flex-wrap items-center gap-2">
               {shopAccount && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEarningsModalTab(
-                      shopRates.ratesConfigured ? 'report' : 'rates'
-                    );
-                    setEarningsModalOpen(true);
-                  }}
-                  className="btn-3d btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap"
-                >
-                  <IndianRupee className="h-3.5 w-3.5 text-emerald-100" />
-                  <span>{t.ratesEarningsBtn}</span>
-                  <span className="rounded-md bg-white/20 px-1.5 py-0.5 font-mono-tabular font-bold text-white">
-                    ₹{todayEarningsTotal.toLocaleString('en-IN')}
-                  </span>
-                  {!shopRates.ratesConfigured && (
-                    <span
-                      title={t.ratesSetupSubtitle}
-                      className="h-2 w-2 rounded-full bg-amber-300"
-                    />
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setXeroxModalOpen(true)}
+                    className="btn-3d btn-3d-rose inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+                  >
+                    <IndianRupee className="h-3.5 w-3.5 text-rose-100" />
+                    <span>{lang === 'ta' ? '+ ஜெராக்ஸ்' : '+ Xerox'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEarningsModalTab(
+                        shopRates.ratesConfigured ? 'report' : 'rates'
+                      );
+                      setEarningsModalOpen(true);
+                    }}
+                    className="btn-3d btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+                  >
+                    <IndianRupee className="h-3.5 w-3.5 text-emerald-100" />
+                    <span>{t.ratesEarningsBtn}</span>
+                    <span className="rounded-md bg-white/20 px-1.5 py-0.5 font-mono-tabular font-bold text-white">
+                      ₹{todayEarningsTotal.toLocaleString('en-IN')}
+                    </span>
+                    {!shopRates.ratesConfigured && (
+                      <span
+                        title={t.ratesSetupSubtitle}
+                        className="h-2 w-2 rounded-full bg-amber-300"
+                      />
+                    )}
+                  </button>
+                </>
               )}
 
               {isAdmin ? (
@@ -3187,12 +3430,20 @@ export default function App() {
           </div>
 
           {adminViewOpen && isAdmin ? (
-            <AdminPanel
-              initialConfig={appConfig}
-              t={t}
-              onConfigUpdated={setAppConfig}
-              onBackToStudio={() => setAdminViewOpen(false)}
-            />
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-16">
+                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-blue-700 border-t-transparent" />
+                </div>
+              }
+            >
+              <AdminPanel
+                initialConfig={appConfig}
+                t={t}
+                onConfigUpdated={setAppConfig}
+                onBackToStudio={() => setAdminViewOpen(false)}
+              />
+            </Suspense>
           ) : (
             <>
               {/* Prominent Shop Identity Banner */}
@@ -3502,15 +3753,15 @@ export default function App() {
                   );
                 })()}
 
-                {/* Colorful 3D Segmented Mode Selector: 1. ID Card -> 2. Passport -> 3. PDF -> 4. Excel -> 5. Photos */}
+                {/* Colorful 3D Segmented Mode Selector: 1. ID Card -> 2. PDF -> 3. Excel -> 4. Photos -> 5. Passport */}
                 <div className="studio-card grid grid-cols-2 gap-2 p-2 sm:grid-cols-5">
                   {(
                     [
                       ['idcard', t.tabIdCard, CreditCard, hasIdCard, hasIdCard ? (idFront && idBack ? '2' : '1') : '', 'btn-3d-blue', 'border-blue-200 bg-blue-50/75 text-blue-900 hover:bg-blue-100/80', 'text-blue-600'],
-                      ['passport', t.tabPassport, Camera, hasPassport, hasPassport ? `${passportPhotos.length}` : '', 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/75 text-indigo-900 hover:bg-indigo-100/80', 'text-indigo-600'],
                       ['pdf', t.tabPdf, FileText, hasPdf, hasPdf ? `${selectedPdfCount}p` : '', 'btn-3d-rose', 'border-rose-200 bg-rose-50/75 text-rose-900 hover:bg-rose-100/80', 'text-rose-600'],
                       ['excel', t.tabExcel, FileSpreadsheet, hasExcel, hasExcel ? `${excelSheets.length}` : '', 'btn-3d-emerald', 'border-teal-200 bg-teal-50/75 text-teal-900 hover:bg-teal-100/80', 'text-teal-600'],
                       ['photos', t.tabPhotos, Images, hasPhotos, hasPhotos ? `${photos.length}` : '', 'btn-3d-amber', 'border-amber-200 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80', 'text-amber-600'],
+                      ['passport', t.tabPassport, Camera, hasPassport, hasPassport ? `${passportPhotos.length}` : '', 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/75 text-indigo-900 hover:bg-indigo-100/80', 'text-indigo-600'],
                     ] as const
                   ).map(([key, label, Icon, hasLoaded, countBadge, active3d, idleStyle, iconColor]) => {
                     const active = mode === key;
@@ -3803,164 +4054,286 @@ export default function App() {
         ))}
       </div>
 
-      {printModalOpen && (
-        <PrintModal
-          sheets={printModalSheets ?? preparedSheets}
-          paperSize={
-            mode === 'passport'
-              ? passportSettings.sheetSize
-              : mode === 'photos'
-              ? photoSettings.sheetSize
-              : paperSize
-          }
-          clearLabel={
-            !printModalIsBatchAll && activeModesCount > 1
-              ? t.clearSectionOnlyLabel
-              : undefined
-          }
-          initialColorMode={
-            activeJobHasExplicitColor
-              ? activeJobPrintColor
-              : mode === 'passport' || mode === 'photos'
-              ? 'color'
-              : 'bw'
-          }
-          initialCopies={activeJobCopies}
-          calculateBill={getBillForPrintModal}
-          t={t}
-          onExecutePrint={handleExecutePrint}
-          onDownloadConfiguredPdf={async (processed) => {
-            await downloadPdfFromSheets(processed);
-          }}
-          onClose={() => {
-            setPrintModalOpen(false);
-            setPrintModalSheets(null);
-            setPrintModalIsBatchAll(false);
-          }}
-        />
-      )}
+      <Suspense fallback={null}>
+        {printModalOpen && (
+          <PrintModal
+            sheets={printModalSheets ?? preparedSheets}
+            paperSize={
+              mode === 'passport'
+                ? passportSettings.sheetSize
+                : mode === 'photos'
+                ? photoSettings.sheetSize
+                : paperSize
+            }
+            lang={lang}
+            clearLabel={
+              !printModalIsBatchAll && activeModesCount > 1
+                ? t.clearSectionOnlyLabel
+                : undefined
+            }
+            initialColorMode={
+              activeJobHasExplicitColor
+                ? activeJobPrintColor
+                : mode === 'passport' || mode === 'photos'
+                ? 'color'
+                : 'bw'
+            }
+            initialCopies={activeJobCopies}
+            calculateBill={getBillForPrintModal}
+            t={t}
+            onExecutePrint={handleExecutePrint}
+            onDownloadConfiguredPdf={async (processed) => {
+              await downloadPdfFromSheets(processed);
+            }}
+            onClose={() => {
+              setPrintModalOpen(false);
+              setPrintModalSheets(null);
+              setPrintModalIsBatchAll(false);
+            }}
+          />
+        )}
 
-      {pendingPayment && (
-        <PaymentConfirmModal
-          summary={pendingPayment.itemSummary}
-          colorMode={pendingPayment.colorMode}
-          initialAmountInr={pendingPayment.amountInr}
-          isSaving={savingPendingPayment}
-          t={t}
-          onConfirm={(finalAmt, shouldSave) =>
-            void handleConfirmPendingPayment(finalAmt, shouldSave)
-          }
-          onSkip={handleSkipPendingPayment}
-        />
-      )}
+        {pendingDuplexJob && !duplexPrintingStep2 && (
+          <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[2px]">
+            <div className="w-full max-w-md overflow-hidden rounded-2xl border border-indigo-200 bg-white shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-indigo-100 bg-indigo-50/70 px-5 py-4">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-700 text-white shadow-sm">
+                    <Copy className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {lang === 'ta'
+                        ? 'படி 2: பேப்பரைத் திருப்பிப் போடுங்கள்'
+                        : 'Step 2: Flip Paper Stack & Print Back'}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-indigo-800">
+                      {lang === 'ta'
+                        ? 'முன் பக்கங்கள் (Odd) முடிந்தன — ஃபைல் இன்னும் பாதுகாப்பாக உள்ளது!'
+                        : 'Odd pages sent — your files are still safely loaded!'}
+                    </p>
+                  </div>
+                </div>
+              </div>
 
-      {earningsModalOpen && shopAccount && (
-        <ShopEarningsModal
-          shop={shopAccount}
-          rates={shopRates}
-          initialTab={earningsModalTab}
-          t={t}
-          onRatesUpdated={setShopRates}
-          onEntryRecorded={() => {
-            void refreshTodayEarnings(shopAccount.uid);
-          }}
-          onClose={() => setEarningsModalOpen(false)}
-        />
-      )}
+              <div className="space-y-4 p-5">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-950">
+                  {lang === 'ta'
+                    ? 'பிரிண்டரிலிருந்து வெளியே வந்த காகிதக் கட்டை அப்படியே திருப்பி (Flip), மீண்டும் பிரிண்டர் ட்ரேயில் வைத்து கீழே உள்ள "Even பிரிண்ட்" பட்டனை அழுத்துங்கள்.'
+                    : 'Take the printed stack from the output tray, flip it over without reordering, place it back in the input tray, then click "Print Even Pages" below.'}
+                </div>
 
-      {guideOpen && (
-        <GuideModal t={t} onClose={() => setGuideOpen(false)} />
-      )}
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center justify-between font-bold text-slate-800">
+                    <span>
+                      {lang === 'ta'
+                        ? 'அடுத்து பிரிண்டாகும் பக்கங்கள் (Even)'
+                        : 'Next sheets to print (Even)'}
+                    </span>
+                    <span className="font-mono-tabular text-indigo-700">
+                      {Math.floor(pendingDuplexJob.allSheets.length / 2) +
+                        (pendingDuplexJob.reverseEven &&
+                        pendingDuplexJob.allSheets.length % 2 === 1
+                          ? 1
+                          : 0)}
+                    </span>
+                  </div>
+                  <div className="mt-1 font-mono-tabular text-[11px] text-slate-600">
+                    {(() => {
+                      const nums: string[] = [];
+                      for (let i = 2; i <= pendingDuplexJob.allSheets.length; i += 2) {
+                        nums.push(String(i));
+                      }
+                      if (pendingDuplexJob.reverseEven) {
+                        nums.reverse();
+                        if (pendingDuplexJob.allSheets.length % 2 === 1) {
+                          nums.unshift(lang === 'ta' ? 'வெற்று பக்கம்' : 'Blank');
+                        }
+                      }
+                      return nums.join(' → ');
+                    })()}
+                  </div>
+                </div>
 
-      {pendingPdfUnlocks.length > 0 && (
-        <PdfPasswordModal
-          fileName={pendingPdfUnlocks[0].fileName}
-          queueCount={pendingPdfUnlocks.length}
-          lang={lang}
-          submitting={pdfUnlockBusy}
-          errorMsg={pdfUnlockError}
-          onUnlock={(pw) => void handleUnlockPendingPdf(pw)}
-          onSkip={() => {
-            setPdfUnlockError(null);
-            setPendingPdfUnlocks((prev) => prev.slice(1));
-          }}
-        />
-      )}
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={pendingDuplexJob.reverseEven}
+                    onChange={(e) =>
+                      setPendingDuplexJob((prev) =>
+                        prev ? { ...prev, reverseEven: e.target.checked } : prev
+                      )
+                    }
+                    className="h-4 w-4 rounded accent-indigo-700"
+                  />
+                  <span>
+                    {lang === 'ta'
+                      ? 'Reverse வரிசையில் பிரிண்ட் செய் (Face-up output tray)'
+                      : 'Print Even pages in reverse order (face-up output tray)'}
+                  </span>
+                </label>
+              </div>
 
-      {subModalOpen && shopAccount && (
-        <SubscriptionModal
-          shop={shopAccount}
-          access={access}
-          config={appConfig}
-          lockedMode={false}
-          t={t}
-          onShopUpdated={setShopAccount}
-          onClose={() => setSubModalOpen(false)}
-        />
-      )}
-
-      {batchExportOpen && (
-        <BatchExportModal
-          modes={activeModesList}
-          paperSize={paperSize}
-          t={t}
-          onExportZip={handleBatchExportZip}
-          onClose={() => setBatchExportOpen(false)}
-        />
-      )}
-
-      {qrModalOpen && shopAccount?.deskCode && (
-        <ShopQrModal
-          deskCode={shopAccount.deskCode}
-          shopName={shopAccount.shopName || shopAccount.displayName}
-          shopPhone={shopAccount.phone}
-          t={t}
-          onSaveShopPhone={async (nextPhone) => {
-            await updateShopProfile(shopAccount.uid, {
-              ownerName: shopAccount.ownerName,
-              shopName: shopAccount.shopName,
-              phone: nextPhone,
-              address: shopAccount.address,
-              displayName: shopAccount.displayName,
-              profileCompleted: shopAccount.profileCompleted,
-            });
-            setShopAccount((prev) =>
-              prev ? { ...prev, phone: nextPhone } : prev
-            );
-          }}
-          onPrintPosterSheet={handlePrintQrPosterSheet}
-          onOpenCustomerPreview={() => {
-            setQrModalOpen(false);
-            setCustomerPreviewOpen(true);
-          }}
-          onClose={() => setQrModalOpen(false)}
-        />
-      )}
-
-      {customerPreviewOpen && shopAccount?.deskCode && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-[#F1F5F9]">
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5">
-            <span className="text-xs font-bold text-slate-700">
-              {t.openSendTestBtn} ({shopAccount.deskCode})
-            </span>
-            <button
-              type="button"
-              onClick={() => setCustomerPreviewOpen(false)}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              {t.authBackToStudioBtn}
-            </button>
+              <div className="flex items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
+                <button
+                  type="button"
+                  onClick={handleSkipDuplexEven}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  {lang === 'ta' ? 'தவிர் / முடி' : 'Skip / Finish'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintDuplexEven}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm shadow-indigo-700/20 hover:bg-indigo-800"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>
+                    {lang === 'ta'
+                      ? '2. Even பக்கங்கள் பிரிண்ட்'
+                      : '2. Print Even Pages'}
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
-          <CustomerSendPage
+        )}
+
+        {pendingPayment && (
+          <PaymentConfirmModal
+            summary={pendingPayment.itemSummary}
+            colorMode={pendingPayment.colorMode}
+            initialAmountInr={pendingPayment.amountInr}
+            isSaving={savingPendingPayment}
+            t={t}
+            onConfirm={(finalAmt, shouldSave) =>
+              void handleConfirmPendingPayment(finalAmt, shouldSave)
+            }
+            onSkip={handleSkipPendingPayment}
+          />
+        )}
+
+        {earningsModalOpen && shopAccount && (
+          <ShopEarningsModal
+            shop={shopAccount}
+            rates={shopRates}
+            initialTab={earningsModalTab}
+            t={t}
+            onRatesUpdated={setShopRates}
+            onEntryRecorded={() => {
+              void refreshTodayEarnings(shopAccount.uid);
+            }}
+            onClose={() => setEarningsModalOpen(false)}
+          />
+        )}
+
+        {xeroxModalOpen && shopAccount && (
+          <XeroxCounterModal
+            shop={shopAccount}
+            lang={lang}
+            onSaved={(amountInr, label) => {
+              setTodayEarningsTotal((prev) => prev + Math.max(0, Math.round(amountInr)));
+              setBillToast(`${label} · ₹${Math.round(amountInr)}`);
+              setTimeout(() => setBillToast(null), 3200);
+            }}
+            onClose={() => setXeroxModalOpen(false)}
+          />
+        )}
+
+        {guideOpen && (
+          <GuideModal t={t} onClose={() => setGuideOpen(false)} />
+        )}
+
+        {pendingPdfUnlocks.length > 0 && (
+          <PdfPasswordModal
+            fileName={pendingPdfUnlocks[0].fileName}
+            queueCount={pendingPdfUnlocks.length}
+            lang={lang}
+            submitting={pdfUnlockBusy}
+            errorMsg={pdfUnlockError}
+            onUnlock={(pw) => void handleUnlockPendingPdf(pw)}
+            onSkip={() => {
+              setPdfUnlockError(null);
+              setPendingPdfUnlocks((prev) => prev.slice(1));
+            }}
+          />
+        )}
+
+        {subModalOpen && shopAccount && (
+          <SubscriptionModal
+            shop={shopAccount}
+            access={access}
+            config={appConfig}
+            lockedMode={false}
+            t={t}
+            onShopUpdated={setShopAccount}
+            onClose={() => setSubModalOpen(false)}
+          />
+        )}
+
+        {batchExportOpen && (
+          <BatchExportModal
+            modes={activeModesList}
+            paperSize={paperSize}
+            t={t}
+            onExportZip={handleBatchExportZip}
+            onClose={() => setBatchExportOpen(false)}
+          />
+        )}
+
+        {qrModalOpen && shopAccount?.deskCode && (
+          <ShopQrModal
             deskCode={shopAccount.deskCode}
             shopName={shopAccount.shopName || shopAccount.displayName}
-            whatsappPhone={shopAccount.phone}
-            lang={lang}
-            isPreview={true}
-            onChangeLang={setLang}
+            shopPhone={shopAccount.phone}
+            t={t}
+            onSaveShopPhone={async (nextPhone) => {
+              await updateShopProfile(shopAccount.uid, {
+                ownerName: shopAccount.ownerName,
+                shopName: shopAccount.shopName,
+                phone: nextPhone,
+                address: shopAccount.address,
+                displayName: shopAccount.displayName,
+                profileCompleted: shopAccount.profileCompleted,
+              });
+              setShopAccount((prev) =>
+                prev ? { ...prev, phone: nextPhone } : prev
+              );
+            }}
+            onPrintPosterSheet={handlePrintQrPosterSheet}
+            onOpenCustomerPreview={() => {
+              setQrModalOpen(false);
+              setCustomerPreviewOpen(true);
+            }}
+            onClose={() => setQrModalOpen(false)}
           />
-        </div>
-      )}
+        )}
+
+        {customerPreviewOpen && shopAccount?.deskCode && (
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-[#F1F5F9]">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5">
+              <span className="text-xs font-bold text-slate-700">
+                {t.openSendTestBtn} ({shopAccount.deskCode})
+              </span>
+              <button
+                type="button"
+                onClick={() => setCustomerPreviewOpen(false)}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                {t.authBackToStudioBtn}
+              </button>
+            </div>
+            <CustomerSendPage
+              deskCode={shopAccount.deskCode}
+              shopName={shopAccount.shopName || shopAccount.displayName}
+              whatsappPhone={shopAccount.phone}
+              lang={lang}
+              isPreview={true}
+              onChangeLang={setLang}
+            />
+          </div>
+        )}
+      </Suspense>
       <OfflineIndicator lang={lang} />
     </>
   );

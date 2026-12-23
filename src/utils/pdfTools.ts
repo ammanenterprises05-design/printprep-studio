@@ -284,6 +284,21 @@ export async function loadPdfThumbnails(
   return res.thumbs;
 }
 
+/**
+ * Detects whether a loaded PDF is A3 / Tabloid size based on true PDF point dimensions.
+ * A4 is ~595x842pt, Legal is ~612x1008pt, A3 is ~842x1191pt, Tabloid is ~792x1224pt.
+ */
+export function detectPdfPaperSize(pages: PdfPageThumb[]): 'A3' | 'A4' {
+  for (const p of pages) {
+    const shortSide = Math.min(p.widthPt, p.heightPt);
+    const longSide = Math.max(p.widthPt, p.heightPt);
+    if (shortSide >= 750 && longSide >= 1050) {
+      return 'A3';
+    }
+  }
+  return 'A4';
+}
+
 export async function renderPdfPageAsImage(
   pdfBytes: Uint8Array,
   pageNumber = 1,

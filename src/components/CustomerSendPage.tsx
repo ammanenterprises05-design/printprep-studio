@@ -644,11 +644,14 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                       </div>
                     </div>
 
-                    {/* Primary Hero "Send to Shop Counter" Button */}
-                    <div ref={sendSectionRef} className="space-y-2">
+                    {/* Primary Hero "Send to Shop Counter" Button — Sticky & high-contrast so customers spot it immediately */}
+                    <div
+                      ref={sendSectionRef}
+                      className="sticky bottom-3 z-30 -mx-1 space-y-2 rounded-2xl border-2 border-orange-300 bg-white/95 p-2.5 shadow-[0_14px_34px_rgba(234,88,12,0.3)] backdrop-blur-sm"
+                    >
                       {!sending && (
-                        <div className="flex items-center justify-center gap-1.5 text-[11px] font-extrabold text-blue-800">
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-700 font-mono-tabular text-[11px] text-white">
+                        <div className="flex items-center justify-center gap-1.5 text-[12px] font-extrabold text-orange-700">
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-orange-600 font-mono-tabular text-[11px] text-white shadow-xs">
                             3
                           </span>
                           <span>
@@ -656,7 +659,7 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                               ? 'கடைசி படி: இதை அழுத்தவும்'
                               : 'Final step: Tap to send'}
                           </span>
-                          <span className="arrow-nudge inline-block text-sm font-black text-blue-700">
+                          <span className="arrow-nudge inline-block text-sm font-black text-red-600">
                             ↓
                           </span>
                         </div>
@@ -665,7 +668,7 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                       <button
                         type="submit"
                         disabled={sending}
-                        className={`btn-3d btn-3d-blue relative flex min-h-[64px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl px-4 py-3.5 text-white transition-all ${
+                        className={`relative flex min-h-[66px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-b-[5px] border-red-800 bg-gradient-to-b from-orange-500 via-orange-600 to-red-600 px-4 py-3.5 text-white shadow-[0_10px_24px_rgba(234,88,12,0.45)] transition-all hover:from-orange-500 hover:to-red-700 active:translate-y-[3px] active:border-b-2 disabled:opacity-80 ${
                           !sending ? 'send-ready-pulse' : ''
                         }`}
                       >
@@ -675,8 +678,8 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                             style={{ width: `${Math.max(6, sendProgress)}%` }}
                           />
                         )}
-                        <span className="relative flex items-center gap-2 text-[15px] font-extrabold tabular-nums">
-                          <Send className="h-4.5 w-4.5" />
+                        <span className="relative flex items-center gap-2 text-[16px] font-extrabold tracking-tight tabular-nums">
+                          <Send className="h-5 w-5" />
                           <span>
                             {sending
                               ? sendStage === 'preparing'
@@ -688,10 +691,10 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                                 : `Sending ${sendProgress}%`
                               : `${t.customerSendBtn} (${selectedFiles.length})`}
                           </span>
-                          {!sending && <ArrowRight className="h-4.5 w-4.5" />}
+                          {!sending && <ArrowRight className="h-5 w-5" />}
                         </span>
                         {!sending && (
-                          <span className="relative mt-0.5 text-[11px] font-semibold text-blue-100">
+                          <span className="relative mt-0.5 text-[11px] font-semibold text-orange-100">
                             {isTa
                               ? 'நேரடியாக கடை கம்ப்யூட்டருக்கு உடனே செல்லும்'
                               : 'Instant · Goes straight to the shop counter PC'}
@@ -700,9 +703,9 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                       </button>
 
                       {sending && (
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-orange-100">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-blue-600 via-indigo-500 to-teal-500 transition-all duration-150"
+                            className="h-full rounded-full bg-gradient-to-r from-orange-500 via-red-500 to-rose-600 transition-all duration-150"
                             style={{ width: `${Math.max(6, sendProgress)}%` }}
                           />
                         </div>

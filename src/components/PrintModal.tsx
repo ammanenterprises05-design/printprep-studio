@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Download, IndianRupee, Printer, X } from 'lucide-react';
-import type { PaperSize, PreparedA4Sheet } from '../types/print';
+import { Copy, Download, IndianRupee, Printer, X } from 'lucide-react';
+import type { Lang, PaperSize, PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { prepareSheetsForPrint } from '../utils/pdfTools';
 import type { BillCalculationResult } from '../utils/pricing';
@@ -12,9 +12,15 @@ export interface PrintEarningSubmission {
   copies: number;
 }
 
+export interface DuplexPrintOption {
+  enabled: boolean;
+  reverseEven: boolean;
+}
+
 interface PrintModalProps {
   sheets: PreparedA4Sheet[];
   paperSize: PaperSize;
+  lang?: Lang;
   clearLabel?: string;
   initialColorMode?: 'color' | 'bw';
   initialCopies?: number;
@@ -23,7 +29,8 @@ interface PrintModalProps {
   onExecutePrint: (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission
+    earning?: PrintEarningSubmission,
+    duplex?: DuplexPrintOption
   ) => void;
   onDownloadConfiguredPdf: (processedSheets: PreparedA4Sheet[]) => Promise<void>;
   onClose: () => void;
@@ -32,6 +39,7 @@ interface PrintModalProps {
 export const PrintModal: React.FC<PrintModalProps> = ({
   sheets,
   paperSize,
+  lang = 'en',
   clearLabel,
   initialColorMode = 'bw',
   initialCopies = 1,
@@ -41,13 +49,34 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   onDownloadConfiguredPdf,
   onClose,
 }) => {
+  const isTa = lang === 'ta';
   const [colorMode, setColorMode] = useState<'color' | 'bw'>(initialColorMode);
   const [autoClearAfterPrint, setAutoClearAfterPrint] = useState<boolean>(true);
+  const [manualDuplex, setManualDuplex] = useState<boolean>(false);
+  const [reverseEven, setReverseEven] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<'print' | 'pdf' | null>(null);
   const [manualBillOverride, setManualBillOverride] = useState<number | null>(null);
 
   const safeCopies = Math.max(1, initialCopies);
+  const canManualDuplex = sheets.length >= 2;
+  const isDuplexActive = manualDuplex && canManualDuplex;
   const allIndices = useMemo(() => sheets.map((_, i) => i), [sheets]);
+  const oddCount = Math.ceil(sheets.length / 2);
+  const evenCount = Math.floor(sheets.length / 2);
+  const oddListLabel = useMemo(() => {
+    const nums: number[] = [];
+    for (let i = 1; i <= sheets.length; i += 2) nums.push(i);
+    return nums.length > 6 ? `${nums.slice(0, 4).join(', ')}, … ${nums[nums.length - 1]}` : nums.join(', ');
+  }, [sheets.length]);
+  const evenListLabel = useMemo(() => {
+    const nums: string[] = [];
+    for (let i = 2; i <= sheets.length; i += 2) nums.push(String(i));
+    if (reverseEven) {
+      nums.reverse();
+      if (sheets.length % 2 === 1) nums.unshift(isTa ? 'வெற்று' : 'Blank');
+    }
+    return nums.length > 6 ? `${nums.slice(0, 4).join(', ')}, … ${nums[nums.length - 1]}` : nums.join(', ');
+  }, [sheets.length, reverseEven, isTa]);
 
   const autoBill = useMemo(
     () => (calculateBill ? calculateBill(colorMode, safeCopies) : null),
@@ -82,7 +111,8 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               colorMode,
               copies: safeCopies,
             }
-          : undefined
+          : undefined,
+        isDuplexActive ? { enabled: true, reverseEven } : undefined
       );
     } finally {
       setBusyAction(null);
@@ -218,6 +248,86 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             </div>
           )}
 
+          {/* Optional Manual Duplex (Odd -> Flip -> Even) for non-duplex printers */}
+          {canManualDuplex && (
+            <div
+              className={`rounded-xl border p-3 transition-colors ${
+                isDuplexActive
+                  ? 'border-indigo-300 bg-indigo-50/70'
+                  : 'border-slate-200 bg-slate-50/70'
+              }`}
+            >
+              <label className="flex cursor-pointer items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
+                    <Copy className="h-3.5 w-3.5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      {isTa
+                        ? 'Manual Front & Back (Duplex)'
+                        : 'Manual Front & Back (Duplex)'}
+                    </div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                      {isTa
+                        ? 'சாதாரண பிரிண்டருக்கு மட்டும் (Auto-Duplex இருந்தால் OFF வைக்கவும்)'
+                        : 'For single-sided printers (keep OFF if printer has Auto-Duplex)'}
+                    </div>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={manualDuplex}
+                  onChange={(e) => setManualDuplex(e.target.checked)}
+                  className="mt-1 h-4 w-4 shrink-0 rounded accent-indigo-700"
+                />
+              </label>
+
+              {isDuplexActive && (
+                <div className="mt-2.5 space-y-2 border-t border-indigo-200/80 pt-2.5 text-[11px]">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5">
+                      <div className="font-bold text-indigo-900">
+                        {isTa ? '1. முன் பக்கம் (Odd)' : '1. Front (Odd)'} · {oddCount}
+                      </div>
+                      <div className="truncate font-mono-tabular text-slate-600">
+                        {oddListLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5">
+                      <div className="font-bold text-indigo-900">
+                        {isTa ? '2. பின் பக்கம் (Even)' : '2. Back (Even)'} · {evenCount}
+                      </div>
+                      <div className="truncate font-mono-tabular text-slate-600">
+                        {evenListLabel}
+                      </div>
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={reverseEven}
+                      onChange={(e) => setReverseEven(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded accent-indigo-700"
+                    />
+                    <span className="font-medium">
+                      {isTa
+                        ? 'Even பக்கங்களை Reverse வரிசையில் பிரிண்ட் செய்'
+                        : 'Print Even pages in reverse order (face-up tray)'}
+                    </span>
+                  </label>
+
+                  <p className="font-semibold text-indigo-800">
+                    {isTa
+                      ? 'பின் பக்கம் (Even) முடியும் வரை ஃபைல் அழியாது — உடனே அடுத்த கட்டம் வரும்.'
+                      : 'Files stay open after Odd pages until you finish Step 2 (Even pages).'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Auto-clear after print */}
           <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs font-medium text-slate-800">
             <input
@@ -245,10 +355,20 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             type="button"
             onClick={() => void handlePrintClick()}
             disabled={sheets.length === 0 || busyAction !== null}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm shadow-blue-700/20 hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-5 py-2.5 text-xs font-bold text-white shadow-sm disabled:opacity-50 whitespace-nowrap ${
+              isDuplexActive
+                ? 'bg-indigo-700 shadow-indigo-700/20 hover:bg-indigo-800'
+                : 'bg-blue-700 shadow-blue-700/20 hover:bg-blue-800'
+            }`}
           >
             <Printer className="h-4 w-4" />
-            <span>{t.openPrintWindowBtn}</span>
+            <span>
+              {isDuplexActive
+                ? isTa
+                  ? `1. Odd பிரிண்ட் (${oddCount})`
+                  : `1. Print Odd (${oddCount})`
+                : t.openPrintWindowBtn}
+            </span>
           </button>
         </div>
       </div>

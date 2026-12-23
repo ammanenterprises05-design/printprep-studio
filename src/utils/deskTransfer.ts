@@ -337,12 +337,26 @@ export async function sendFilesToShopDesk(params: {
   params.onStageChange?.('preparing');
   params.onProgress?.(4);
 
-  // Prepare sequentially to avoid spiking RAM or freezing customer mobile browsers
+  // Prepare in pairs to speed up multi-file uploads while staying gentle on mobile RAM
   const selected = params.files.slice(0, MAX_UPLOAD_FILES);
-  const prepared: PreparedBinaryUploadFile[] = [];
-  for (let i = 0; i < selected.length; i++) {
-    prepared.push(await prepareFileForCustomerUpload(selected[i]));
-    params.onProgress?.(Math.min(12, Math.round(4 + ((i + 1) / Math.max(1, selected.length)) * 8)));
+  const prepared: PreparedBinaryUploadFile[] = new Array(selected.length);
+  let completedCount = 0;
+  const PREP_CONCURRENCY = 2;
+  for (let i = 0; i < selected.length; i += PREP_CONCURRENCY) {
+    const end = Math.min(selected.length, i + PREP_CONCURRENCY);
+    const batch: Promise<void>[] = [];
+    for (let j = i; j < end; j += 1) {
+      batch.push(
+        prepareFileForCustomerUpload(selected[j]).then((res) => {
+          prepared[j] = res;
+          completedCount += 1;
+          params.onProgress?.(
+            Math.min(12, Math.round(4 + (completedCount / Math.max(1, selected.length)) * 8))
+          );
+        })
+      );
+    }
+    await Promise.all(batch);
   }
 
   const totalBytes = prepared.reduce((sum, f) => sum + f.size, 0);

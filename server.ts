@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -760,10 +761,76 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    const compressibleMime = /\.(js|mjs|css|html|json|svg|txt|xml)$/i;
+    const gzipCache = new Map<string, { mtimeMs: number; gz: Buffer }>();
+    const mimeMap: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.txt': 'text/plain; charset=utf-8',
+      '.xml': 'application/xml; charset=utf-8',
+    };
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      if (req.path.startsWith('/api/') || req.path.startsWith('/ws/')) return next();
+      const accept = String(req.headers['accept-encoding'] || '');
+      if (!accept.includes('gzip')) return next();
+      const rel = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
+      if (!compressibleMime.test(rel)) return next();
+      const fullPath = path.resolve(distDir, rel);
+      if (!fullPath.startsWith(distDir + path.sep)) return next();
+      fs.stat(fullPath, (statErr, stat) => {
+        if (statErr || !stat.isFile() || stat.size < 1024) return next();
+        const cached = gzipCache.get(fullPath);
+        const sendGz = (gz: Buffer) => {
+          const ext = path.extname(fullPath).toLowerCase();
+          res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          if (req.path.startsWith('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+          res.end(req.method === 'HEAD' ? undefined : gz);
+        };
+        if (cached && cached.mtimeMs === stat.mtimeMs) {
+          sendGz(cached.gz);
+          return;
+        }
+        fs.readFile(fullPath, (readErr, buf) => {
+          if (readErr) return next();
+          zlib.gzip(buf, { level: 6 }, (gzErr, gzBuf) => {
+            if (gzErr) return next();
+            if (gzipCache.size < 80) {
+              gzipCache.set(fullPath, { mtimeMs: stat.mtimeMs, gz: gzBuf });
+            }
+            sendGz(gzBuf);
+          });
+        });
+      });
+    });
+
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        maxAge: 0,
+      })
+    );
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build not found');

@@ -156,10 +156,40 @@ export interface ExcelSettings {
   marginMm: number;
 }
 
+export type PassportSuitId =
+  | 'none'
+  | 'suit-black-tie'
+  | 'suit-navy-tie'
+  | 'shirt-white'
+  | 'blazer-women-black';
+
+export interface PassportEnhanceOptions {
+  /** 'original' keeps photo background untouched; otherwise hex color like '#FFFFFF' or '#D6ECFA' */
+  bgColor: string;
+  /** Color distance tolerance (10..90) for edge flood-fill background removal */
+  bgTolerance: number;
+  /** Edge feather smoothness (0..4) around hair and shoulders */
+  bgFeather: number;
+  /** Optional free photorealistic coat/suit/shirt template */
+  suitId: PassportSuitId;
+  /** Suit scale relative to photo width (0.55..1.75) */
+  suitScale: number;
+  /** Horizontal offset normalized relative to photo width (-0.35..0.35) */
+  suitOffsetX: number;
+  /** Vertical offset normalized relative to photo height (0.15..0.90) — top edge of collar */
+  suitOffsetY: number;
+  /** Brightness multiplier to match lighting (0.70..1.30) */
+  suitBrightness: number;
+}
+
 export interface PhotoItem {
   id: string;
   fileName: string;
   sourceDataUrl: string;
+  /** Untouched original upload kept for non-destructive passport BG / Coat & Tie re-editing */
+  originalSourceDataUrl?: string;
+  /** Active free passport BG / Coat & Tie enhancement settings */
+  passportEnhance?: PassportEnhanceOptions;
   naturalWidth: number;
   naturalHeight: number;
   transform: ImageTransform;
