@@ -31,6 +31,8 @@ export interface DesktopPrintOptions {
   deviceName?: string;
   silent?: boolean;
   color?: boolean;
+  copies?: number;
+  duplexMode?: 'simplex' | 'shortEdge' | 'longEdge';
 }
 
 export interface DesktopWordFilePayload {

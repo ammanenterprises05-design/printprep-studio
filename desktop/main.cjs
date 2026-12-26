@@ -1042,15 +1042,29 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
       return { ok: false, error: 'WINDOW_NOT_READY' };
     }
 
+    const rawDuplex = typeof opts.duplexMode === 'string' ? opts.duplexMode.trim() : '';
+    const duplexMode =
+      rawDuplex === 'simplex' || rawDuplex === 'shortEdge' || rawDuplex === 'longEdge'
+        ? rawDuplex
+        : '';
+    const rawCopies = Number(opts.copies);
+    const copies = Number.isFinite(rawCopies)
+      ? Math.max(1, Math.min(50, Math.round(rawCopies)))
+      : 1;
+
     const printOptions = {
       silent,
       printBackground: true,
       color,
+      copies,
       dpi: { horizontal: 300, vertical: 300 },
       margins: { marginType: 'none' },
     };
     if (deviceName) {
       printOptions.deviceName = deviceName;
+    }
+    if (duplexMode) {
+      printOptions.duplexMode = duplexMode;
     }
 
     let result = await runElectronPrintAttempt(printOptions);
@@ -1066,12 +1080,22 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
         silent: silent && Boolean(deviceName),
         printBackground: true,
         color,
+        copies,
         margins: { marginType: 'none' },
       };
       if (silent && deviceName) {
         fallbackOpts.deviceName = deviceName;
       }
+      if (duplexMode) {
+        fallbackOpts.duplexMode = duplexMode;
+      }
       result = await runElectronPrintAttempt(fallbackOpts);
+
+      // Final retry without duplexMode only for simplex (never silently print double-sided jobs as simplex)
+      if (!result.ok && result.error !== 'CANCELLED' && duplexMode === 'simplex') {
+        delete fallbackOpts.duplexMode;
+        result = await runElectronPrintAttempt(fallbackOpts);
+      }
     }
 
     return { ok: result.ok, ...(result.error ? { error: result.error } : {}) };

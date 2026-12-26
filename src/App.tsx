@@ -109,7 +109,10 @@ import { ExcelStudio } from './components/ExcelStudio';
 import { PassportPhotoStudio } from './components/PassportPhotoStudio';
 import { PhotoStudio } from './components/PhotoStudio';
 import { A4PreviewPanel } from './components/A4PreviewPanel';
-import type { PrintEarningSubmission } from './components/PrintModal';
+import type {
+  DesktopDirectPrintTarget,
+  PrintEarningSubmission,
+} from './components/PrintModal';
 import { AuthGate } from './components/AuthGate';
 import { LandingPage } from './components/LandingPage';
 import type { ActiveModeSummary } from './components/BatchExportModal';
@@ -1555,7 +1558,8 @@ export default function App() {
 
   const runSystemPrintWithRetry = (
     sheetsToPrint: PreparedA4Sheet[],
-    onAfterPrint: () => void
+    onAfterPrint: () => void,
+    desktopPrint?: DesktopDirectPrintTarget
   ) => {
     clearPendingPrintListeners();
     const jobId = printJobSeqRef.current + 1;
@@ -1584,48 +1588,73 @@ export default function App() {
       onAfterPrint();
     };
 
-    // For system print options dialog (non-silent), invoke renderer window.print() directly
-    // to avoid Electron WebContentsView first-click IPC dialog drops across all .exe versions.
-    triggerBrowserPrint(
-      () => {
-        if (cleaned || printJobSeqRef.current !== jobId) return;
-        let beforePrintSeen = false;
-        const onBeforePrint = () => {
-          beforePrintSeen = true;
-        };
-        activeBeforePrintRef.current = onBeforePrint;
-        activeAfterPrintRef.current = cleanup;
-        window.addEventListener('beforeprint', onBeforePrint, { once: true });
-        window.addEventListener('afterprint', cleanup, { once: true });
-        const startedAt = Date.now();
-        try {
-          window.focus();
-        } catch {
-          // Ignore focus restriction
-        }
-        window.print();
-        const elapsed = Date.now() - startedAt;
-        if (!beforePrintSeen && elapsed < 120) {
-          activePrintRetryTimerRef.current = window.setTimeout(() => {
-            activePrintRetryTimerRef.current = null;
-            if (activeBeforePrintRef.current === onBeforePrint) {
-              window.removeEventListener('beforeprint', onBeforePrint);
-              activeBeforePrintRef.current = null;
-            }
-            if (cleaned || beforePrintSeen || printJobSeqRef.current !== jobId) return;
-            try {
-              window.focus();
-            } catch {
-              // Ignore focus restriction
-            }
-            window.print();
-          }, 180);
-        } else {
+    const invokeManualWindowPrint = () => {
+      if (cleaned || printJobSeqRef.current !== jobId) return;
+      let beforePrintSeen = false;
+      const onBeforePrint = () => {
+        beforePrintSeen = true;
+      };
+      activeBeforePrintRef.current = onBeforePrint;
+      activeAfterPrintRef.current = cleanup;
+      window.addEventListener('beforeprint', onBeforePrint, { once: true });
+      window.addEventListener('afterprint', cleanup, { once: true });
+      const startedAt = Date.now();
+      try {
+        window.focus();
+      } catch {
+        // Ignore focus restriction
+      }
+      window.print();
+      const elapsed = Date.now() - startedAt;
+      if (!beforePrintSeen && elapsed < 120) {
+        activePrintRetryTimerRef.current = window.setTimeout(() => {
+          activePrintRetryTimerRef.current = null;
           if (activeBeforePrintRef.current === onBeforePrint) {
             window.removeEventListener('beforeprint', onBeforePrint);
             activeBeforePrintRef.current = null;
           }
+          if (cleaned || beforePrintSeen || printJobSeqRef.current !== jobId) return;
+          try {
+            window.focus();
+          } catch {
+            // Ignore focus restriction
+          }
+          window.print();
+        }, 180);
+      } else {
+        if (activeBeforePrintRef.current === onBeforePrint) {
+          window.removeEventListener('beforeprint', onBeforePrint);
+          activeBeforePrintRef.current = null;
         }
+      }
+    };
+
+    // Use Electron direct silent print with native duplexMode when a desktop printer is chosen;
+    // otherwise (or on any driver failure), fall back seamlessly to the manual Windows Print dialog.
+    triggerBrowserPrint(
+      async () => {
+        if (cleaned || printJobSeqRef.current !== jobId) return;
+        const desktopBridge =
+          typeof window !== 'undefined' ? window.printprepDesktop : undefined;
+        if (desktopPrint && desktopBridge?.printToDevice) {
+          try {
+            const res = await desktopBridge.printToDevice({
+              deviceName: desktopPrint.deviceName,
+              silent: true,
+              color: desktopPrint.color,
+              copies: 1,
+              duplexMode: desktopPrint.duplexMode,
+            });
+            if (cleaned || printJobSeqRef.current !== jobId) return;
+            if (res?.ok || res?.error === 'CANCELLED') {
+              cleanup();
+              return;
+            }
+          } catch {
+            if (cleaned || printJobSeqRef.current !== jobId) return;
+          }
+        }
+        invokeManualWindowPrint();
       },
       sheetsToPrint.length,
       jobId,
@@ -1636,7 +1665,8 @@ export default function App() {
   const handleExecutePrint = (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission
+    earning?: PrintEarningSubmission,
+    desktopPrint?: DesktopDirectPrintTarget
   ) => {
     const printedMode = mode;
     const wasBatchAll = printModalIsBatchAll;
@@ -1684,19 +1714,23 @@ export default function App() {
     setPrintModalIsBatchAll(false);
     setPrintModalSinglePdfDocId(null);
 
-    runSystemPrintWithRetry(processedSheets, () => {
-      if (billSnapshot) {
-        setPendingPayment(billSnapshot);
-      } else {
-        finalizeAfterPrint({
-          autoClearAfterPrint,
-          printedMode,
-          wasBatchAll,
-          remainingActiveAfterThis,
-          singlePdfDocId,
-        });
-      }
-    });
+    runSystemPrintWithRetry(
+      processedSheets,
+      () => {
+        if (billSnapshot) {
+          setPendingPayment(billSnapshot);
+        } else {
+          finalizeAfterPrint({
+            autoClearAfterPrint,
+            printedMode,
+            wasBatchAll,
+            remainingActiveAfterThis,
+            singlePdfDocId,
+          });
+        }
+      },
+      desktopPrint
+    );
   };
 
   const triggerBrowserPrint = (
@@ -2939,9 +2973,23 @@ export default function App() {
 
       setAdminViewOpen(false);
 
-      // If "Direct Print" was clicked, check if PDFs have mixed per-file settings first
+      // If "Direct Print" was clicked, check if PDFs have per-file settings that cannot be combined safely
       if (autoPrintAfterLoad) {
+        const hasOtherModesWithPdf =
+          nextPdfDocs.length > 0 &&
+          (Boolean(nextIdFront || nextIdBack) ||
+            nextExcelSheets.length > 0 ||
+            nextPhotos.length > 0);
         const hasMixedPerFilePdfSettings = (() => {
+          if (nextPdfDocs.length === 0) return false;
+          if (hasOtherModesWithPdf) {
+            return nextPdfDocs.some(
+              (d) =>
+                (typeof d.copies === 'number' && d.copies !== (payload.copies ?? 1)) ||
+                (d.printColor && d.printColor !== (isBw ? 'bw' : 'color')) ||
+                d.printSides === 'double'
+            );
+          }
           if (nextPdfDocs.length <= 1) return false;
           const baseColor = nextPdfDocs[0].printColor ?? (isBw ? 'bw' : 'color');
           const baseCopies = nextPdfDocs[0].copies ?? payload.copies ?? 1;
@@ -4364,6 +4412,7 @@ export default function App() {
       <Suspense fallback={null}>
         {printModalOpen && (
           <PrintModal
+            key={`${printModalSinglePdfDocId ?? 'all'}-${printModalIsBatchAll ? 'b' : 's'}-${activeJobCopies}-${(printModalSheets ?? preparedSheets).length}`}
             sheets={printModalSheets ?? preparedSheets}
             paperSize={
               mode === 'passport'

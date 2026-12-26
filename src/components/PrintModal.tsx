@@ -1,10 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, IndianRupee, Minus, Plus, Printer, X } from 'lucide-react';
+import type { DesktopPrinterInfo } from '../types/desktop';
 import type { Lang, PaperSize, PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { prepareSheetsForPrint } from '../utils/pdfTools';
 import type { BillCalculationResult } from '../utils/pricing';
 import { BLUEPRINT_LIMITS, clampInt } from '../utils/validation';
+
+const PRINTER_PREF_KEY = 'printprep_selected_printer';
+const MANUAL_DIALOG_SENTINEL = '__manual__';
+
+function isDesktopDuplexSupported(version?: string): boolean {
+  if (!version) return false;
+  const parts = version.split('.').map((p) => parseInt(p, 10) || 0);
+  const [maj = 0, min = 0, pat = 0] = parts;
+  if (maj !== 1) return maj > 1;
+  if (min !== 3) return min > 3;
+  return pat >= 9;
+}
 
 async function createBlankSheetMatching(
   template: PreparedA4Sheet
@@ -38,6 +51,12 @@ export interface PrintEarningSubmission {
   sidesOverride?: 'single' | 'double';
 }
 
+export interface DesktopDirectPrintTarget {
+  deviceName: string;
+  color: boolean;
+  duplexMode: 'simplex' | 'longEdge';
+}
+
 interface PrintModalProps {
   sheets: PreparedA4Sheet[];
   paperSize: PaperSize;
@@ -56,7 +75,8 @@ interface PrintModalProps {
   onExecutePrint: (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission
+    earning?: PrintEarningSubmission,
+    desktopPrint?: DesktopDirectPrintTarget
   ) => void;
   onDownloadConfiguredPdf: (processedSheets: PreparedA4Sheet[]) => Promise<void>;
   onClose: () => void;
@@ -79,6 +99,12 @@ export const PrintModal: React.FC<PrintModalProps> = ({
 }) => {
   const isTa = lang === 'ta';
   const requestedCopies = Math.max(1, Math.min(50, Math.round(initialCopies || 1)));
+  const desktopBridge =
+    typeof window !== 'undefined' ? window.printprepDesktop : undefined;
+  const isDesktop = Boolean(desktopBridge?.isDesktop && desktopBridge?.printToDevice);
+  const supportsDuplex =
+    isDesktop && isDesktopDuplexSupported(desktopBridge?.appVersion);
+
   const [colorMode, setColorMode] = useState<'color' | 'bw'>(initialColorMode);
   const [sidesOverride, setSidesOverride] = useState<'single' | 'double' | undefined>(
     showSidesToggle ? initialSides ?? 'single' : initialSides
@@ -87,6 +113,62 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   const [autoClearAfterPrint, setAutoClearAfterPrint] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<'print' | 'pdf' | null>(null);
   const [manualBillOverride, setManualBillOverride] = useState<number | null>(null);
+  const [printers, setPrinters] = useState<DesktopPrinterInfo[]>([]);
+  const [selectedPrinter, setSelectedPrinter] = useState<string>('');
+
+  useEffect(() => {
+    setPrintCopies(requestedCopies);
+    setManualBillOverride(null);
+  }, [requestedCopies]);
+
+  useEffect(() => {
+    if (!isDesktop || !desktopBridge?.listPrinters) return;
+    let cancelled = false;
+    desktopBridge
+      .listPrinters()
+      .then((list) => {
+        if (cancelled) return;
+        const valid = (Array.isArray(list) ? list : []).filter(
+          (p) => typeof p?.name === 'string' && p.name.trim().length > 0
+        );
+        setPrinters(valid);
+        let saved = '';
+        try {
+          saved = window.localStorage.getItem(PRINTER_PREF_KEY) || '';
+        } catch {
+          saved = '';
+        }
+        if (saved === MANUAL_DIALOG_SENTINEL) {
+          setSelectedPrinter('');
+        } else if (saved && valid.some((p) => p.name === saved)) {
+          setSelectedPrinter(saved);
+        } else {
+          const def = valid.find((p) => p.isDefault);
+          setSelectedPrinter(def?.name ?? '');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPrinters([]);
+          setSelectedPrinter('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktop, desktopBridge]);
+
+  const handlePrinterChange = (next: string) => {
+    setSelectedPrinter(next);
+    try {
+      window.localStorage.setItem(
+        PRINTER_PREF_KEY,
+        next || MANUAL_DIALOG_SENTINEL
+      );
+    } catch {
+      // Ignore storage failures
+    }
+  };
 
   const allIndices = useMemo(() => sheets.map((_, i) => i), [sheets]);
 
@@ -154,6 +236,19 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         processed = expanded;
       }
 
+      const wantDouble = sidesOverride === 'double' && processed.length > 1;
+      const canUseDirectPrint =
+        isDesktop &&
+        Boolean(selectedPrinter) &&
+        (supportsDuplex || sidesOverride !== 'double');
+      const desktopPrint: DesktopDirectPrintTarget | undefined = canUseDirectPrint
+        ? {
+            deviceName: selectedPrinter,
+            color: colorMode === 'color',
+            duplexMode: wantDouble ? 'longEdge' : 'simplex',
+          }
+        : undefined;
+
       onExecutePrint(
         processed,
         autoClearAfterPrint,
@@ -164,7 +259,8 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               copies: printCopies,
               sidesOverride,
             }
-          : undefined
+          : undefined,
+        desktopPrint
       );
     } finally {
       setBusyAction(null);
@@ -188,10 +284,14 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   };
 
   const displayPaper = sheets[0]?.paperSize ?? paperSize;
+  const isDirectPrintActive =
+    isDesktop &&
+    Boolean(selectedPrinter) &&
+    (supportsDuplex || sidesOverride !== 'double');
 
   return (
     <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[2px]">
-      <div className="flex w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
           <div className="flex items-center gap-3">
@@ -218,7 +318,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4">
+        <div className="overflow-y-auto p-5 space-y-4">
           {/* Paper & Sheet Count Summary */}
           <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700">
             <span>
@@ -230,6 +330,39 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 : `${sheets.length} sheet${sheets.length === 1 ? '' : 's'}`}
             </span>
           </div>
+
+          {/* Windows Desktop Printer Selector (Auto-Duplex Direct Print) */}
+          {isDesktop && printers.length > 0 && (
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                <Printer className="h-3.5 w-3.5 text-blue-700" />
+                <span>
+                  {isTa
+                    ? 'பிரிண்டர் (நேரடி பிரிண்ட் / Auto Duplex)'
+                    : 'Printer (Direct Print / Auto Duplex)'}
+                </span>
+              </label>
+              <select
+                value={selectedPrinter}
+                onChange={(e) => handlePrinterChange(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-800 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="">
+                  {isTa
+                    ? 'Windows Print விண்டோ (Manual)'
+                    : 'Windows Print Dialog (Manual)'}
+                </option>
+                {printers.map((p) => {
+                  const label = p.displayName || p.name;
+                  return (
+                    <option key={p.name} value={p.name}>
+                      {p.isDefault ? `${label} (Default)` : label}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
 
           {/* Copies Control (Auto-loaded from Customer QR Request) */}
           <div
@@ -287,7 +420,11 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             </div>
             {printCopies > 1 && (
               <p className="mt-1.5 text-[11px] font-medium text-amber-900">
-                {isTa
+                {isDirectPrintActive
+                  ? isTa
+                    ? `${printCopies} காப்பீஸும் தேர்ந்தெடுத்த பிரிண்டருக்கு நேரடியாக அனுப்பப்படும்.`
+                    : `${printCopies} copies will be sent directly to the selected printer.`
+                  : isTa
                   ? `${printCopies} காப்பீஸும் நேரடியாகத் தயாரிக்கப்பட்டுவிட்டது. Windows Print விண்டோவில் Copies-ஐ 1 என வைக்கவும்.`
                   : `${printCopies} copies are already prepared. Keep Copies at 1 in the Windows Print dialog.`}
               </p>
@@ -356,8 +493,22 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 </button>
               </div>
               {sidesOverride === 'double' && (
-                <p className="mt-1.5 text-[11px] font-medium text-indigo-700">
-                  {isTa
+                <p
+                  className={`mt-1.5 text-[11px] font-semibold ${
+                    selectedPrinter && !supportsDuplex
+                      ? 'text-amber-700'
+                      : 'text-indigo-700'
+                  }`}
+                >
+                  {selectedPrinter && supportsDuplex
+                    ? isTa
+                      ? 'Auto Front & Back (நேரடி டூப்ளக்ஸ்) — தானாகவே முன் & பின் பிரிண்ட் ஆகும்!'
+                      : 'Auto Front & Back (Direct Duplex) — will print both sides automatically.'
+                    : selectedPrinter && !supportsDuplex
+                    ? isTa
+                      ? 'தானாக Front & Back வர Windows App v1.3.9 அப்டேட் தேவை. இப்போது Manual Windows Print விண்டோ திறக்கும் — அதில் Two-sided ON செய்யவும்.'
+                      : 'Automatic Front & Back needs Windows App v1.3.9. Opening manual Windows Print dialog — turn on Two-sided there.'
+                    : isTa
                     ? 'Double-Side விலை கணக்கிடப்படும். Windows Print விண்டோவில் Two-sided ON செய்யவும்.'
                     : 'Double-side rate applied. Select Two-sided in Windows Print dialog.'}
                 </p>
@@ -435,7 +586,13 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm shadow-blue-700/20 hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
           >
             <Printer className="h-4 w-4" />
-            <span>{t.openPrintWindowBtn}</span>
+            <span>
+              {printCopies > 1
+                ? isTa
+                  ? `பிரிண்ட் (${printCopies} காப்பி)`
+                  : `Print (${printCopies} copies)`
+                : t.openPrintWindowBtn}
+            </span>
           </button>
         </div>
       </div>
