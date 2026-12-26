@@ -34,6 +34,36 @@ service cloud.firestore {
       );
     }
 
+    function isActiveDistributor() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/distributors/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/distributors/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function myDistributorCode() {
+      return get(/databases/$(database)/documents/distributors/$(request.auth.uid)).data.code;
+    }
+
+    function isValidDistributorCodeFormat(code) {
+      return code is string && code.size() >= 3 && code.size() <= 24 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalDistributorCode(code) {
+      return code is string && (code == '' || isValidDistributorCodeFormat(code));
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && (id == '' || isValidId(id));
+    }
+
+    function isValidActiveCodeLookup(code) {
+      return code == '' || (
+        isValidDistributorCodeFormat(code) &&
+        exists(/databases/$(database)/documents/distributorCodes/$(code)) &&
+        get(/databases/$(database)/documents/distributorCodes/$(code)).data.status == 'active'
+      );
+    }
+
     // Entity Validators (Pillar 2: Strict Schema + Anti-Update-Gap)
     function isValidAdminRecord(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
@@ -82,6 +112,9 @@ service cloud.firestore {
           'subscriptionExpiresAtMs',
           'lastKeyUsed',
           'maxDevices',
+          'distributorCode',
+          'distributorUid',
+          'qrPerFileOptions',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -117,6 +150,9 @@ service cloud.firestore {
         data.lastKeyUsed is string &&
         data.lastKeyUsed.size() <= 64 &&
         (!('maxDevices' in data) || (data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 20)) &&
+        (!('distributorCode' in data) || isValidOptionalDistributorCode(data.distributorCode)) &&
+        (!('distributorUid' in data) || isValidOptionalId(data.distributorUid)) &&
+        (!('qrPerFileOptions' in data) || data.qrPerFileOptions is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -163,6 +199,9 @@ service cloud.firestore {
           'paymentMethodNote',
           'status',
           'adminNote',
+          'distributorCode',
+          'distributorUid',
+          'submittedByRole',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -189,6 +228,9 @@ service cloud.firestore {
         data.status in ['pending', 'approved', 'rejected'] &&
         data.adminNote is string &&
         data.adminNote.size() <= 200 &&
+        (!('distributorCode' in data) || isValidOptionalDistributorCode(data.distributorCode)) &&
+        (!('distributorUid' in data) || isValidOptionalId(data.distributorUid)) &&
+        (!('submittedByRole' in data) || (data.submittedByRole is string && data.submittedByRole in ['shop', 'distributor'])) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -257,7 +299,9 @@ service cloud.firestore {
           'idCardColorRateInr',
           'idCardBwRateInr',
           'bwPageRateInr',
+          'bwDoublePageRateInr',
           'colorPageRateInr',
+          'colorDoublePageRateInr',
           'passportSheetRateInr',
           'photoSheetRateInr',
           'ratesConfigured',
@@ -274,9 +318,11 @@ service cloud.firestore {
         data.bwPageRateInr is int &&
         data.bwPageRateInr >= 0 &&
         data.bwPageRateInr <= 10000 &&
+        (!('bwDoublePageRateInr' in data) || (data.bwDoublePageRateInr is int && data.bwDoublePageRateInr >= 0 && data.bwDoublePageRateInr <= 10000)) &&
         data.colorPageRateInr is int &&
         data.colorPageRateInr >= 0 &&
         data.colorPageRateInr <= 10000 &&
+        (!('colorDoublePageRateInr' in data) || (data.colorDoublePageRateInr is int && data.colorDoublePageRateInr >= 0 && data.colorDoublePageRateInr <= 10000)) &&
         data.passportSheetRateInr is int &&
         data.passportSheetRateInr >= 0 &&
         data.passportSheetRateInr <= 10000 &&
@@ -357,6 +403,135 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidDistributorInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'inviteId',
+          'email',
+          'name',
+          'phone',
+          'code',
+          'commissionPct',
+          'wholesaleMonthlyInr',
+          'wholesaleYearlyInr',
+          'status',
+          'claimedUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'inviteId',
+          'email',
+          'name',
+          'phone',
+          'code',
+          'commissionPct',
+          'wholesaleMonthlyInr',
+          'wholesaleQuarterlyInr',
+          'wholesaleYearlyInr',
+          'status',
+          'claimedUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.inviteId) &&
+        data.inviteId == inviteId &&
+        data.inviteId.size() >= 5 &&
+        data.inviteId.size() <= 64 &&
+        data.email is string &&
+        data.email.size() <= 160 &&
+        data.name is string &&
+        data.name.size() <= 100 &&
+        data.phone is string &&
+        data.phone.size() <= 30 &&
+        isValidDistributorCodeFormat(data.code) &&
+        data.commissionPct is int &&
+        data.commissionPct >= 0 &&
+        data.commissionPct <= 80 &&
+        data.wholesaleMonthlyInr is int &&
+        data.wholesaleMonthlyInr >= 0 &&
+        data.wholesaleMonthlyInr <= 50000 &&
+        (!('wholesaleQuarterlyInr' in data) || (data.wholesaleQuarterlyInr is int && data.wholesaleQuarterlyInr >= 0 && data.wholesaleQuarterlyInr <= 100000)) &&
+        data.wholesaleYearlyInr is int &&
+        data.wholesaleYearlyInr >= 0 &&
+        data.wholesaleYearlyInr <= 250000 &&
+        data.status is string &&
+        data.status in ['active', 'suspended'] &&
+        isValidOptionalId(data.claimedUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDistributorCodeDoc(data, code) {
+      return data.keys().hasAll(['code', 'distributorUid', 'distributorName', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'distributorUid', 'distributorName', 'status', 'updatedAt']) &&
+        isValidDistributorCodeFormat(data.code) &&
+        data.code == code &&
+        isValidOptionalId(data.distributorUid) &&
+        data.distributorName is string &&
+        data.distributorName.size() <= 100 &&
+        data.status is string &&
+        data.status in ['active', 'suspended'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDistributorAccount(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'inviteId',
+          'email',
+          'name',
+          'phone',
+          'code',
+          'commissionPct',
+          'wholesaleMonthlyInr',
+          'wholesaleYearlyInr',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'inviteId',
+          'email',
+          'name',
+          'phone',
+          'code',
+          'commissionPct',
+          'wholesaleMonthlyInr',
+          'wholesaleQuarterlyInr',
+          'wholesaleYearlyInr',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidId(data.inviteId) &&
+        data.inviteId.size() >= 5 &&
+        data.inviteId.size() <= 64 &&
+        data.email is string &&
+        data.email.size() <= 160 &&
+        data.name is string &&
+        data.name.size() <= 100 &&
+        data.phone is string &&
+        data.phone.size() <= 30 &&
+        isValidDistributorCodeFormat(data.code) &&
+        data.commissionPct is int &&
+        data.commissionPct >= 0 &&
+        data.commissionPct <= 80 &&
+        data.wholesaleMonthlyInr is int &&
+        data.wholesaleMonthlyInr >= 0 &&
+        data.wholesaleMonthlyInr <= 50000 &&
+        (!('wholesaleQuarterlyInr' in data) || (data.wholesaleQuarterlyInr is int && data.wholesaleQuarterlyInr >= 0 && data.wholesaleQuarterlyInr <= 100000)) &&
+        data.wholesaleYearlyInr is int &&
+        data.wholesaleYearlyInr >= 0 &&
+        data.wholesaleYearlyInr <= 250000 &&
+        data.status is string &&
+        data.status in ['active', 'suspended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // 1. Admins Collection
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
@@ -369,10 +544,114 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(uid);
     }
 
-    // 2. Shops Collection (Strict PII isolation: owner read/get only; list only for Admin)
-    match /shops/{uid} {
+    // 1B. Distributor Invites Collection (keyed by email SHA-256 hash)
+    match /distributorInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource == null || existing().email == request.auth.token.email.lower()))
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(inviteId) &&
+        isValidDistributorInvite(incoming(), inviteId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId) &&
+        isValidDistributorInvite(incoming(), inviteId) &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            existing().email == request.auth.token.email.lower() &&
+            existing().status == 'active' &&
+            (existing().claimedUid == '' || existing().claimedUid == request.auth.uid) &&
+            incoming().claimedUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['claimedUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+
+    // 1C. Distributor Referral Code Directory (non-PII lookup for signed-in shops)
+    match /distributorCodes/{code} {
+      allow get: if isValidId(code) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(code) &&
+        isValidDistributorCodeDoc(incoming(), code) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(code) &&
+        isValidDistributorCodeDoc(incoming(), code) &&
+        incoming().code == existing().code &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            existsAfter(/databases/$(database)/documents/distributors/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/distributors/$(request.auth.uid)).data.code == code &&
+            getAfter(/databases/$(database)/documents/distributors/$(request.auth.uid)).data.status == 'active' &&
+            incoming().distributorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['distributorUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(code);
+    }
+
+    // 1D. Claimed Distributor Accounts (keyed by Firebase Auth UID)
+    match /distributors/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isValidDistributorAccount(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(uid) &&
+            exists(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)) &&
+            get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.status == 'active' &&
+            incoming().email == request.auth.token.email.lower() &&
+            incoming().code == get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.code &&
+            incoming().commissionPct == get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.commissionPct &&
+            incoming().wholesaleMonthlyInr == get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.wholesaleMonthlyInr &&
+            (!('wholesaleQuarterlyInr' in incoming()) || (
+              ('wholesaleQuarterlyInr' in get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data &&
+                incoming().wholesaleQuarterlyInr == get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.wholesaleQuarterlyInr) ||
+              (!('wholesaleQuarterlyInr' in get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data) &&
+                incoming().wholesaleQuarterlyInr == 0)
+            )) &&
+            incoming().wholesaleYearlyInr == get(/databases/$(database)/documents/distributorInvites/$(incoming().inviteId)).data.wholesaleYearlyInr &&
+            incoming().status == 'active'
+          )
+        );
+      allow update: if isAdmin() &&
+        isValidId(uid) &&
+        isValidDistributorAccount(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 2. Shops Collection (owner, Admin, or tagged active Distributor read; Admin-only subscription write)
+    match /shops/{uid} {
+      allow get: if isValidId(uid) && (
+        isOwner(uid) ||
+        isAdmin() ||
+        (isActiveDistributor() && existing().distributorCode == myDistributorCode())
+      );
+      allow list: if isAdmin() || (
+        isActiveDistributor() && existing().distributorCode == myDistributorCode()
+      );
 
       allow create: if isOwner(uid) &&
         isValidId(uid) &&
@@ -383,7 +662,15 @@ service cloud.firestore {
         incoming().planName == 'trial-3d' &&
         incoming().subscriptionExpiresAtMs == 0 &&
         incoming().lastKeyUsed == '' &&
-        (!('maxDevices' in incoming()) || incoming().maxDevices == 1);
+        (!('maxDevices' in incoming()) || incoming().maxDevices == 1) &&
+        (!('distributorCode' in incoming()) || (
+          isValidActiveCodeLookup(incoming().distributorCode) &&
+          (
+            incoming().distributorCode == '' ||
+            !('distributorUid' in incoming()) ||
+            incoming().distributorUid == get(/databases/$(database)/documents/distributorCodes/$(incoming().distributorCode)).data.distributorUid
+          )
+        ));
 
       allow update: if isSignedIn() &&
         isValidId(uid) &&
@@ -409,6 +696,33 @@ service cloud.firestore {
               'address',
               'displayName',
               'profileCompleted',
+              'activeSessionId',
+              'deskCode',
+              'deskSecret',
+              'qrPerFileOptions',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(uid) &&
+            (!('distributorCode' in existing()) || existing().distributorCode == '') &&
+            (!('deskCode' in existing()) || existing().deskCode == '' || incoming().deskCode == existing().deskCode) &&
+            ('distributorCode' in incoming()) &&
+            isValidActiveCodeLookup(incoming().distributorCode) &&
+            (
+              incoming().distributorCode == '' ||
+              !('distributorUid' in incoming()) ||
+              incoming().distributorUid == get(/databases/$(database)/documents/distributorCodes/$(incoming().distributorCode)).data.distributorUid
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName',
+              'shopName',
+              'phone',
+              'address',
+              'displayName',
+              'profileCompleted',
+              'distributorCode',
+              'distributorUid',
               'activeSessionId',
               'deskCode',
               'deskSecret',
@@ -442,21 +756,49 @@ service cloud.firestore {
       }
     }
 
-    // 3. Manual Subscription Requests Collection
+    // 3. Manual Subscription Requests Collection (shops or their active distributor may create pending requests)
     match /subscriptionRequests/{requestId} {
-      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().shopUid == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && existing().shopUid == request.auth.uid);
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().shopUid == request.auth.uid) ||
+        (isActiveDistributor() && existing().distributorCode == myDistributorCode())
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && existing().shopUid == request.auth.uid) ||
+        (isActiveDistributor() && existing().distributorCode == myDistributorCode());
 
       allow create: if isSignedIn() &&
         isValidId(requestId) &&
         isValidSubscriptionRequest(incoming(), requestId) &&
-        incoming().shopUid == request.auth.uid &&
-        incoming().shopEmail == request.auth.token.email &&
         incoming().status == 'pending' &&
         incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/shops/$(request.auth.uid));
+        (
+          (
+            incoming().shopUid == request.auth.uid &&
+            incoming().shopEmail == request.auth.token.email &&
+            (!('submittedByRole' in incoming()) || incoming().submittedByRole == 'shop') &&
+            exists(/databases/$(database)/documents/shops/$(request.auth.uid)) &&
+            (
+              !('distributorCode' in incoming()) ||
+              incoming().distributorCode == '' ||
+              (
+                'distributorCode' in get(/databases/$(database)/documents/shops/$(request.auth.uid)).data &&
+                incoming().distributorCode == get(/databases/$(database)/documents/shops/$(request.auth.uid)).data.distributorCode
+              )
+            )
+          ) ||
+          (
+            isActiveDistributor() &&
+            incoming().submittedByRole == 'distributor' &&
+            incoming().distributorUid == request.auth.uid &&
+            incoming().distributorCode == myDistributorCode() &&
+            exists(/databases/$(database)/documents/shops/$(incoming().shopUid)) &&
+            get(/databases/$(database)/documents/shops/$(incoming().shopUid)).data.distributorCode == myDistributorCode() &&
+            incoming().shopEmail == get(/databases/$(database)/documents/shops/$(incoming().shopUid)).data.email
+          )
+        );
 
       allow update: if isSignedIn() &&
         isValidId(requestId) &&

@@ -12,6 +12,9 @@ interface RelayFile {
   mimeType: string;
   size: number;
   pageCount?: number;
+  printColor?: 'color' | 'bw';
+  copies?: number;
+  printSides?: 'single' | 'double';
   dataBuffer: Buffer;
 }
 
@@ -28,6 +31,7 @@ interface RelayJob {
 interface DeskQueue {
   jobs: RelayJob[];
   clients: Set<WebSocket>;
+  perFileOptions?: boolean;
 }
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -35,7 +39,10 @@ const JOB_TTL_MS = 10 * 60 * 1000;
 const MAX_JOBS_PER_DESK = 20;
 const MAX_ACTIVE_DESKS = 500;
 const MAX_TOTAL_QUEUE_BYTES = 300 * 1024 * 1024;
+const MAX_RATE_MAP_ENTRIES = 5000;
 const MAX_UPLOADS_PER_MIN_PER_IP = 30;
+const MAX_WS_CLIENTS_PER_DESK = 10;
+const MAX_TOTAL_WS_CLIENTS = 2000;
 const MAX_FILES_PER_JOB = 15;
 const MAX_JOB_RAW_BYTES = 26 * 1024 * 1024;
 const DESK_CODE_REGEX = /^DK-[A-F0-9]{16}$/;
@@ -64,6 +71,10 @@ function checkUploadRateLimit(ipKey: string): boolean {
   const now = Date.now();
   const bucket = uploadRateByIp.get(ipKey);
   if (!bucket || now >= bucket.resetAtMs) {
+    if (uploadRateByIp.size >= MAX_RATE_MAP_ENTRIES) {
+      const oldestKey = uploadRateByIp.keys().next().value;
+      if (oldestKey !== undefined) uploadRateByIp.delete(oldestKey);
+    }
     uploadRateByIp.set(ipKey, { count: 1, resetAtMs: now + 60_000 });
     return true;
   }
@@ -117,6 +128,9 @@ function toJobMeta(job: RelayJob) {
       mimeType: f.mimeType,
       size: f.size,
       ...(typeof f.pageCount === 'number' ? { pageCount: f.pageCount } : {}),
+      ...(f.printColor ? { printColor: f.printColor } : {}),
+      ...(typeof f.copies === 'number' ? { copies: f.copies } : {}),
+      ...(f.printSides ? { printSides: f.printSides } : {}),
     })),
   };
 }
@@ -132,19 +146,26 @@ function broadcastToDesk(deskCode: string, payload: unknown): void {
   }
 }
 
-function pruneExpiredJobs(): void {
+function pruneExpiredJobs(): number {
   const now = Date.now();
   for (const [ip, bucket] of uploadRateByIp.entries()) {
     if (now >= bucket.resetAtMs) {
       uploadRateByIp.delete(ip);
     }
   }
+  let totalBytes = 0;
   for (const [deskCode, desk] of deskQueues.entries()) {
     const before = desk.jobs.length;
     const removedIds: string[] = [];
     desk.jobs = desk.jobs.filter((job) => {
       const keep = job.expiresAtMs > now;
-      if (!keep) removedIds.push(job.jobId);
+      if (keep) {
+        for (const f of job.files) {
+          totalBytes += f.dataBuffer.byteLength;
+        }
+      } else {
+        removedIds.push(job.jobId);
+      }
       return keep;
     });
     if (removedIds.length > 0 && before !== desk.jobs.length) {
@@ -156,18 +177,7 @@ function pruneExpiredJobs(): void {
       deskQueues.delete(deskCode);
     }
   }
-}
-
-function getTotalQueueBytes(): number {
-  let total = 0;
-  for (const desk of deskQueues.values()) {
-    for (const job of desk.jobs) {
-      for (const f of job.files) {
-        total += f.dataBuffer.byteLength;
-      }
-    }
-  }
-  return total;
+  return totalBytes;
 }
 
 const pruneTimer = setInterval(pruneExpiredJobs, 30_000);
@@ -180,13 +190,18 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     next();
   });
-  app.use(express.json({ limit: '40mb' }));
   app.use(
     '/api/transfer/:deskCode/bin',
     express.raw({ type: 'application/octet-stream', limit: '30mb' })
   );
+  app.use(
+    '/api/transfer/:deskCode',
+    express.json({ limit: '38mb' })
+  );
+  app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -212,6 +227,31 @@ async function startServer() {
       ? Math.max(1, Math.min(99, Math.round(rawNum)))
       : 1;
     return { customerName, printColor, copies };
+  }
+
+  function sanitizeFilePrintOptions(f: Record<string, unknown>): {
+    printColor?: 'color' | 'bw';
+    copies?: number;
+    printSides?: 'single' | 'double';
+  } {
+    const out: {
+      printColor?: 'color' | 'bw';
+      copies?: number;
+      printSides?: 'single' | 'double';
+    } = {};
+    if (f.printColor === 'bw' || f.printColor === 'color') {
+      out.printColor = f.printColor;
+    }
+    if (f.copies !== undefined && f.copies !== null) {
+      const n = Number(f.copies);
+      if (Number.isFinite(n)) {
+        out.copies = Math.max(1, Math.min(99, Math.round(n)));
+      }
+    }
+    if (f.printSides === 'single' || f.printSides === 'double') {
+      out.printSides = f.printSides;
+    }
+    return out;
   }
 
   function enqueueAndBroadcastJob(
@@ -251,6 +291,36 @@ async function startServer() {
     };
   }
 
+  // Public read of shop's QR display preference (non-PII boolean only)
+  app.get('/api/transfer/:deskCode/settings', (req, res) => {
+    const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
+    if (!DESK_CODE_REGEX.test(deskCode)) {
+      res.status(400).json({ error: 'INVALID_DESK_CODE' });
+      return;
+    }
+    const desk = deskQueues.get(deskCode);
+    res.json({ ok: true, perFileOptions: Boolean(desk?.perFileOptions) });
+  });
+
+  // Shop PC: update live QR per-file options flag (authenticated by deskSecret)
+  app.post('/api/desk/:deskCode/qr-settings', (req, res) => {
+    const deskCode = String(req.params.deskCode || '').trim().toUpperCase();
+    const secret = extractBearerSecret(req.header('authorization'));
+    if (!verifyDeskAuth(deskCode, secret)) {
+      res.status(401).json({ error: 'UNAUTHORIZED' });
+      return;
+    }
+    if (!deskQueues.has(deskCode) && deskQueues.size >= MAX_ACTIVE_DESKS) {
+      res.status(503).json({ error: 'SERVER_BUSY' });
+      return;
+    }
+    const body = req.body as { perFileOptions?: unknown } | null;
+    const perFileOptions = Boolean(body?.perFileOptions);
+    const desk = getOrCreateDesk(deskCode);
+    desk.perFileOptions = perFileOptions;
+    res.json({ ok: true, perFileOptions });
+  });
+
   // Fast Binary Customer Upload Endpoint (0% Base64 bloat, zero regex CPU stall)
   app.post('/api/transfer/:deskCode/bin', (req, res) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -267,8 +337,7 @@ async function startServer() {
       res.status(503).json({ error: 'SERVER_BUSY' });
       return;
     }
-    pruneExpiredJobs();
-    if (getTotalQueueBytes() >= MAX_TOTAL_QUEUE_BYTES) {
+    if (pruneExpiredJobs() >= MAX_TOTAL_QUEUE_BYTES) {
       res.status(503).json({ error: 'QUEUE_FULL' });
       return;
     }
@@ -366,12 +435,14 @@ async function startServer() {
           ? Math.min(500, Math.round(rawPageCount))
           : undefined;
 
+      const fileOpts = sanitizeFilePrintOptions(f);
       sanitizedFiles.push({
         id: `F-${i + 1}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         name,
         mimeType,
         size,
         ...(pageCount ? { pageCount } : {}),
+        ...fileOpts,
         dataBuffer,
       });
     }
@@ -408,8 +479,7 @@ async function startServer() {
       res.status(503).json({ error: 'SERVER_BUSY' });
       return;
     }
-    pruneExpiredJobs();
-    if (getTotalQueueBytes() >= MAX_TOTAL_QUEUE_BYTES) {
+    if (pruneExpiredJobs() >= MAX_TOTAL_QUEUE_BYTES) {
       res.status(503).json({ error: 'QUEUE_FULL' });
       return;
     }
@@ -493,12 +563,14 @@ async function startServer() {
           ? Math.min(500, Math.round(rawPageCount))
           : undefined;
 
+      const fileOpts = sanitizeFilePrintOptions(f);
       sanitizedFiles.push({
         id: `F-${i + 1}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         name,
         mimeType,
         size: dataBuffer.byteLength,
         ...(pageCount ? { pageCount } : {}),
+        ...fileOpts,
         dataBuffer,
       });
     }
@@ -618,6 +690,9 @@ async function startServer() {
           mimeType: f.mimeType,
           size: f.size,
           ...(typeof f.pageCount === 'number' ? { pageCount: f.pageCount } : {}),
+          ...(f.printColor ? { printColor: f.printColor } : {}),
+          ...(typeof f.copies === 'number' ? { copies: f.copies } : {}),
+          ...(f.printSides ? { printSides: f.printSides } : {}),
           dataBase64: f.dataBuffer.toString('base64'),
         })),
       },
@@ -672,12 +747,17 @@ async function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   server.on('upgrade', (request, socket, head) => {
     try {
       const parsed = new URL(request.url || '/', 'http://localhost');
       if (parsed.pathname === '/ws/desk') {
+        if (wss.clients.size >= MAX_TOTAL_WS_CLIENTS) {
+          socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+          socket.destroy();
+          return;
+        }
         wss.handleUpgrade(request, socket, head, (ws) => {
           wss.emit('connection', ws, request);
         });
@@ -689,6 +769,7 @@ async function startServer() {
 
   wss.on('connection', (ws) => {
     let authedDeskCode: string | null = null;
+    let authAttempts = 0;
     const authTimeout = setTimeout(() => {
       if (!authedDeskCode) {
         ws.close(4001, 'AUTH_TIMEOUT');
@@ -704,6 +785,11 @@ async function startServer() {
         };
 
         if (msg.type === 'auth') {
+          authAttempts += 1;
+          if (authAttempts > 3) {
+            ws.close(4003, 'TOO_MANY_ATTEMPTS');
+            return;
+          }
           const code = String(msg.deskCode ?? '').trim().toUpperCase();
           const secret = String(msg.deskSecret ?? '').trim();
           if (!verifyDeskAuth(code, secret)) {
@@ -712,12 +798,18 @@ async function startServer() {
             return;
           }
 
+          const desk = getOrCreateDesk(code);
+          if (!desk.clients.has(ws) && desk.clients.size >= MAX_WS_CLIENTS_PER_DESK) {
+            ws.send(JSON.stringify({ type: 'auth_error', error: 'TOO_MANY_CONNECTIONS' }));
+            ws.close(4008, 'TOO_MANY_CONNECTIONS');
+            return;
+          }
+
           clearTimeout(authTimeout);
           if (authedDeskCode && authedDeskCode !== code) {
             deskQueues.get(authedDeskCode)?.clients.delete(ws);
           }
           authedDeskCode = code;
-          const desk = getOrCreateDesk(code);
           desk.clients.add(ws);
           pruneExpiredJobs();
           ws.send(

@@ -6,13 +6,14 @@ import {
   Minus,
   Plus,
   RotateCw,
+  SlidersHorizontal,
   Trash2,
   Upload,
-  Wand2,
 } from 'lucide-react';
 import {
   DEFAULT_TRANSFORM,
   type ImageTransform,
+  type Lang,
   type PaperSize,
   type PhotoItem,
   type PhotoLayoutPreset,
@@ -29,10 +30,12 @@ import {
   renderTransformedImage,
 } from '../utils/imageProcessing';
 import { CropPreviewModal } from './CropPreviewModal';
+import { ColorBalanceModal, hasCustomColorBalance } from './ColorBalanceModal';
 
 interface PhotoStudioProps {
   photos: PhotoItem[];
   settings: PhotoSettings;
+  lang?: Lang;
   t: Translations;
   onChangePhotos: (photos: PhotoItem[]) => void;
   onChangeSettings: (settings: PhotoSettings) => void;
@@ -44,6 +47,7 @@ interface PhotoStudioProps {
 export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   photos,
   settings,
+  lang = 'en',
   t,
   onChangePhotos,
   onChangeSettings,
@@ -51,8 +55,10 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   idCardCount = 0,
   onMergeFromIdCard,
 }) => {
+  const isTa = lang === 'ta';
   const inputRef = useRef<HTMLInputElement>(null);
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [balancingPhotoId, setBalancingPhotoId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const addFiles = async (fileList: FileList) => {
@@ -150,46 +156,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     );
   };
 
-  const toggleAutoColorPhoto = async (photo: PhotoItem) => {
-    const nextTransform: ImageTransform = {
-      ...photo.transform,
-      autoColor: !photo.transform.autoColor,
-    };
-    const preview = await renderTransformedImage(
-      photo.sourceDataUrl,
-      nextTransform,
-      1400
-    );
-    onChangePhotos(
-      photos.map((p) =>
-        p.id === photo.id
-          ? { ...p, transform: nextTransform, croppedPreviewUrl: preview }
-          : p
-      )
-    );
-  };
-
-  const autoColorAllPhotos = async () => {
-    const allOn = photos.length > 0 && photos.every((p) => Boolean(p.transform.autoColor));
-    const target = !allOn;
-    const updated = await Promise.all(
-      photos.map(async (p) => {
-        const nextTransform: ImageTransform = {
-          ...p.transform,
-          autoColor: target,
-        };
-        const preview = await renderTransformedImage(
-          p.sourceDataUrl,
-          nextTransform,
-          1400
-        );
-        return { ...p, transform: nextTransform, croppedPreviewUrl: preview };
-      })
-    );
-    onChangePhotos(updated);
-  };
-
   const editingPhoto = photos.find((p) => p.id === editingPhotoId) ?? null;
+  const balancingPhoto = photos.find((p) => p.id === balancingPhotoId) ?? null;
 
   return (
     <div className="space-y-5">
@@ -285,18 +253,6 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={autoColorAllPhotos}
-                  className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    photos.every((p) => Boolean(p.transform.autoColor))
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
-                  }`}
-                >
-                  <Wand2 className="h-3.5 w-3.5" />
-                  <span>{t.autoColorFixAllBtn}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => inputRef.current?.click()}
                   className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap"
                 >
@@ -342,15 +298,15 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => toggleAutoColorPhoto(photo)}
-                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                          photo.transform.autoColor
-                            ? 'border-blue-700 bg-blue-700 text-white'
-                            : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                        onClick={() => setBalancingPhotoId(photo.id)}
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                          hasCustomColorBalance(photo.transform)
+                            ? 'border-amber-600 bg-amber-400 text-slate-950 ring-2 ring-amber-300/70'
+                            : 'border-amber-400 bg-amber-400 text-slate-950 hover:bg-amber-500'
                         }`}
                       >
-                        <Wand2 className="h-3 w-3" />
-                        <span>{t.autoColorFixBtn}</span>
+                        <SlidersHorizontal className="h-3 w-3" />
+                        <span>{isTa ? 'கலர் பேலன்ஸ்' : 'Color Balance'}</span>
                       </button>
                       <button
                         type="button"
@@ -585,6 +541,31 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               )
             );
             setEditingPhotoId(null);
+          }}
+        />
+      )}
+
+      {balancingPhoto && (
+        <ColorBalanceModal
+          title={balancingPhoto.fileName}
+          sourceDataUrl={balancingPhoto.sourceDataUrl}
+          initialTransform={balancingPhoto.transform}
+          lang={lang}
+          t={t}
+          onClose={() => setBalancingPhotoId(null)}
+          onApply={(nextTransform, nextCroppedUrl) => {
+            onChangePhotos(
+              photos.map((p) =>
+                p.id === balancingPhoto.id
+                  ? {
+                      ...p,
+                      transform: nextTransform,
+                      croppedPreviewUrl: nextCroppedUrl,
+                    }
+                  : p
+              )
+            );
+            setBalancingPhotoId(null);
           }}
         />
       )}

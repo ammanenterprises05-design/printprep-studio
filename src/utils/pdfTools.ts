@@ -25,6 +25,7 @@ import type {
 } from '../types/print';
 import { applyAutoColorToImageData, loadImageElement } from './imageProcessing';
 import { getPaperDimensionsMm, getPassportPreset } from './passportPresets';
+import { applyScanCleanToCanvas } from './pdfScanClean';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   typeof window !== 'undefined'
@@ -603,7 +604,12 @@ export async function buildMultiPdfA4Sheets(
           cCtx.fillStyle = '#ffffff';
           cCtx.fillRect(0, 0, sw, sh);
           cCtx.drawImage(rawCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-          applyCanvasToneFilter(cCtx, sw, sh, settings.filter);
+          const cleanOpts = item.clean ?? settings.scanClean;
+          if (cleanOpts) {
+            applyScanCleanToCanvas(cCtx, sw, sh, cleanOpts);
+          } else {
+            applyCanvasToneFilter(cCtx, sw, sh, settings.filter);
+          }
           renderedCanvases.push(cleanCanvas);
         } finally {
           page.cleanup();
@@ -1489,9 +1495,14 @@ async function extractXlsxStylesBySheet(
   return result;
 }
 
+const MAX_EXCEL_BYTES = 25 * 1024 * 1024;
+
 export async function parseExcelFile(
   buffer: ArrayBuffer
 ): Promise<ExcelSheetParsed[]> {
+  if (buffer.byteLength === 0 || buffer.byteLength > MAX_EXCEL_BYTES) {
+    throw new Error('EXCEL_FILE_TOO_LARGE');
+  }
   const wb = XLSX.read(buffer, { type: 'array' });
   const xmlMetaBySheet = await extractXlsxStylesBySheet(buffer);
   const measureCanvas = document.createElement('canvas');
@@ -2878,27 +2889,21 @@ export async function prepareSheetsForPrint(
     ctx.drawImage(img, pad, pad, drawW, drawH);
 
     if (options.colorMode === 'bw') {
-      if (isExcelSheet) {
-        // Pure crisp grayscale for Excel without brightness wash so text & gridlines stay jet-black
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const d = imgData.data;
-        for (let i = 0; i < d.length; i += 4) {
-          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          const sharpened = lum < 195 ? Math.max(0, Math.round(lum * 0.5)) : lum > 235 ? 255 : lum;
-          d[i] = d[i + 1] = d[i + 2] = sharpened;
-        }
-        ctx.putImageData(imgData, 0, 0);
-      } else {
-        applyCanvasToneFilter(ctx, canvas.width, canvas.height, 'xerox-bw');
+      // Pure natural grayscale across ALL sections so output matches the source file exactly
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        d[i] = d[i + 1] = d[i + 2] = lum;
       }
+      ctx.putImageData(imgData, 0, 0);
     }
 
     transformed.push({
       ...sheet,
-      dataUrl:
-        isExcelSheet || options.colorMode === 'bw'
-          ? canvas.toDataURL('image/png')
-          : canvas.toDataURL('image/jpeg', 0.97),
+      dataUrl: isExcelSheet
+        ? canvas.toDataURL('image/png')
+        : canvas.toDataURL('image/jpeg', 0.97),
     });
   }
 

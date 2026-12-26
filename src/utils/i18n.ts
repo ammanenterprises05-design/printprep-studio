@@ -387,7 +387,9 @@ export interface Translations {
   rateIdCardColor: string;
   rateIdCardBw: string;
   rateColorPage: string;
+  rateColorDoublePage: string;
   rateBwPage: string;
+  rateBwDoublePage: string;
   ratePassportSheet: string;
   ratePhotoSheet: string;
   saveRatesOkBtn: string;
@@ -577,7 +579,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     pdfSummarySelectedPagesLabel: 'தேர்ந்தெடுத்த பக்கங்கள்',
     pdfSummaryEstSheetsLabel: 'தாள்கள் (மதிப்பீடு)',
     simplePrintTitle: 'பிரிண்ட் உறுதி செய்',
-    simplePrintSubtitle: 'கலர் / B&W மற்றும் தொகையைச் சரிபார்க்கவும் — பிரிண்டர் & காப்பீஸ் Windows விண்டோவில் தேர்வு செய்யலாம்',
+    simplePrintSubtitle: 'கலர் / B&W, காப்பீஸ் & தொகையைச் சரிபார்க்கவும் — Windows விண்டோவில் Copies 1 என வைக்கவும்',
     openPrintWindowBtn: 'பிரிண்ட் (Windows)',
     printQuickPaperHint: 'தாள்',
     paymentConfirmTitle: 'பணம் வாங்கிட்டீங்களா?',
@@ -819,8 +821,10 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     ratesSetupSubtitle: 'ஒருமுறை விலைகளை நிர்ணயித்து OK செய்தால், வாடிக்கையாளர் அனுப்பும் ஃபைல்களுக்கு தானாகத் தொகை கணக்கிடப்படும்.',
     rateIdCardColor: 'ID கார்டு கலர் (₹ / Set)',
     rateIdCardBw: 'ID கார்டு B&W (₹ / Set)',
-    rateColorPage: 'கலர் பிரிண்ட் / PDF (₹ / பக்கம்)',
-    rateBwPage: 'B&W பிரிண்ட் / ஜெராக்ஸ் (₹ / பக்கம்)',
+    rateColorPage: 'கலர் ஃப்ரண்ட் / ஒரு பக்கம் (₹ / Page)',
+    rateColorDoublePage: 'கலர் ஃப்ரண்ட் & பேக் / Double-Side (₹ / Sheet)',
+    rateBwPage: 'B&W பிரிண்ட் ஒரு பக்கம் (₹ / Page)',
+    rateBwDoublePage: 'B&W டபுள் சைடு / Front & Back (₹ / Sheet)',
     ratePassportSheet: 'பாஸ்போர்ட் போட்டோ ஷீட் (₹)',
     ratePhotoSheet: 'மல்டி போட்டோ ஷீட் (₹)',
     saveRatesOkBtn: 'விலைகளைச் சேமி (OK)',
@@ -1009,7 +1013,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     pdfSummarySelectedPagesLabel: 'Selected Pages',
     pdfSummaryEstSheetsLabel: 'Est. Sheets',
     simplePrintTitle: 'Confirm Print',
-    simplePrintSubtitle: 'Pick Color or B&W and verify amount — select printer & copies in the Windows print window',
+    simplePrintSubtitle: 'Verify Color/B&W, copies & amount — keep Copies at 1 in the Windows print window',
     openPrintWindowBtn: 'Print (Windows)',
     printQuickPaperHint: 'Sheet',
     paymentConfirmTitle: 'Payment Received?',
@@ -1251,8 +1255,10 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     ratesSetupSubtitle: 'Fix your shop rates once and click OK. All customer QR files and printouts calculate their ₹ bill automatically.',
     rateIdCardColor: 'ID Card Color (₹ / Set)',
     rateIdCardBw: 'ID Card B&W (₹ / Set)',
-    rateColorPage: 'Color Print / PDF (₹ / Page)',
-    rateBwPage: 'B&W Print / Xerox (₹ / Page)',
+    rateColorPage: 'Color Front / One-Side (₹ / Page)',
+    rateColorDoublePage: 'Color Front & Back / Double-Side (₹ / Sheet)',
+    rateBwPage: 'B&W Print One-Side (₹ / Page)',
+    rateBwDoublePage: 'B&W Double-Side / Front & Back (₹ / Sheet)',
     ratePassportSheet: 'Passport Sheet (₹ / Sheet)',
     ratePhotoSheet: 'Multi-Photo Sheet (₹ / Sheet)',
     saveRatesOkBtn: 'Save & OK Rates',

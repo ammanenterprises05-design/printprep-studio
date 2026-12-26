@@ -39,6 +39,14 @@ export interface ImageTransform {
   brightness: number;
   /** Contrast adjustment -40..40 */
   contrast: number;
+  /** Color saturation adjustment -50..50 */
+  saturation?: number;
+  /** Cyan <-> Red balance -40..40 */
+  redBalance?: number;
+  /** Magenta <-> Green balance -40..40 */
+  greenBalance?: number;
+  /** Yellow <-> Blue balance -40..40 */
+  blueBalance?: number;
 }
 
 export interface IdCardSide {
@@ -64,6 +72,17 @@ export interface IdCardSettings {
   gapMm: number;
 }
 
+export interface PdfPageCleanOptions {
+  /** 0..100: removes grey/yellow shadows & turns paper crisp white while keeping colored stamps */
+  whitenBg: number;
+  /** 0..100: darkens faded printed text & lines without darkening white paper */
+  darkness: number;
+  /** -40..80: overall contrast adjustment */
+  contrast: number;
+  /** -40..50: overall brightness adjustment */
+  brightness: number;
+}
+
 export interface PdfPageThumb {
   pageNumber: number;
   widthPt: number;
@@ -71,6 +90,8 @@ export interface PdfPageThumb {
   thumbnailUrl: string;
   selected: boolean;
   rotation: 0 | 90 | 180 | 270;
+  /** Optional per-page scan cleanup override (wins over settings.scanClean) */
+  clean?: PdfPageCleanOptions;
 }
 
 export interface PdfDocumentItem {
@@ -80,6 +101,12 @@ export interface PdfDocumentItem {
   pages: PdfPageThumb[];
   password?: string; // In-memory only for unlocked PDFs (never persisted)
   hasDigitalSignature?: boolean;
+  /** Per-file print side preference for billing (defaults to 'single') */
+  printSides?: 'single' | 'double';
+  /** Optional per-file color tone from customer QR upload */
+  printColor?: 'color' | 'bw';
+  /** Optional per-file copies count from customer QR upload */
+  copies?: number;
 }
 
 export type PdfPagesPerSheet = 1 | 2 | 4;
@@ -89,6 +116,8 @@ export interface PdfSettings {
   filter: FilterPreset;
   trimMarginPct: number;
   showBorders: boolean;
+  /** Optional all-pages scan cleanup preset */
+  scanClean?: PdfPageCleanOptions;
 }
 
 export type ExcelBorderStyle =
@@ -284,6 +313,9 @@ export interface ShopAccount {
   subscriptionExpiresAtMs: number;
   lastKeyUsed: string;
   maxDevices: number;
+  distributorCode?: string;
+  distributorUid?: string;
+  qrPerFileOptions?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -308,6 +340,51 @@ export interface SubscriptionRequest {
   paymentMethodNote: string;
   status: 'pending' | 'approved' | 'rejected';
   adminNote: string;
+  distributorCode?: string;
+  distributorUid?: string;
+  submittedByRole?: 'shop' | 'distributor';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type DistributorStatus = 'active' | 'suspended';
+
+export interface DistributorInvite {
+  inviteId: string;
+  email: string;
+  name: string;
+  phone: string;
+  code: string;
+  commissionPct: number;
+  wholesaleMonthlyInr: number;
+  wholesaleQuarterlyInr: number;
+  wholesaleYearlyInr: number;
+  status: DistributorStatus;
+  claimedUid: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface DistributorCodeRecord {
+  code: string;
+  distributorUid: string;
+  distributorName: string;
+  status: DistributorStatus;
+  updatedAtMs: number;
+}
+
+export interface DistributorAccount {
+  uid: string;
+  inviteId: string;
+  email: string;
+  name: string;
+  phone: string;
+  code: string;
+  commissionPct: number;
+  wholesaleMonthlyInr: number;
+  wholesaleQuarterlyInr: number;
+  wholesaleYearlyInr: number;
+  status: DistributorStatus;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -329,7 +406,9 @@ export interface ShopPrintRates {
   idCardColorRateInr: number;
   idCardBwRateInr: number;
   bwPageRateInr: number;
+  bwDoublePageRateInr: number;
   colorPageRateInr: number;
+  colorDoublePageRateInr: number;
   passportSheetRateInr: number;
   photoSheetRateInr: number;
   ratesConfigured: boolean;
@@ -380,6 +459,10 @@ export const DEFAULT_TRANSFORM: ImageTransform = {
   autoColor: false,
   brightness: 0,
   contrast: 0,
+  saturation: 0,
+  redBalance: 0,
+  greenBalance: 0,
+  blueBalance: 0,
 };
 
 export interface LiveCustomerJobFileMeta {
@@ -388,6 +471,9 @@ export interface LiveCustomerJobFileMeta {
   mimeType: string;
   size: number;
   pageCount?: number;
+  printColor?: 'color' | 'bw';
+  copies?: number;
+  printSides?: 'single' | 'double';
 }
 
 export interface LiveCustomerJobFile extends LiveCustomerJobFileMeta {

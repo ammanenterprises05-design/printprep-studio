@@ -502,6 +502,13 @@ export function applyAutoColorToImageData(d: Uint8ClampedArray) {
   }
 }
 
+interface ColorBalanceOptions {
+  saturation?: number;
+  redBalance?: number;
+  greenBalance?: number;
+  blueBalance?: number;
+}
+
 function applyPixelFilter(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -509,10 +516,23 @@ function applyPixelFilter(
   filter: FilterPreset,
   brightness: number,
   contrast: number,
-  autoColor = false
+  autoColor = false,
+  colorBalance?: ColorBalanceOptions
 ) {
+  const sat = colorBalance?.saturation ?? 0;
+  const rShift = colorBalance?.redBalance ?? 0;
+  const gShift = colorBalance?.greenBalance ?? 0;
+  const bShift = colorBalance?.blueBalance ?? 0;
+  const hasBalance = sat !== 0 || rShift !== 0 || gShift !== 0 || bShift !== 0;
+
   const runAuto = autoColor || filter === 'auto-color';
-  if (!runAuto && filter === 'original' && brightness === 0 && contrast === 0) {
+  if (
+    !runAuto &&
+    filter === 'original' &&
+    brightness === 0 &&
+    contrast === 0 &&
+    !hasBalance
+  ) {
     return;
   }
 
@@ -536,9 +556,15 @@ function applyPixelFilter(
       ? brightness + 6
       : brightness;
 
-  if (filter === 'xerox-bw' || effectiveContrast !== 0 || effectiveBrightness !== 0) {
+  if (
+    filter === 'xerox-bw' ||
+    effectiveContrast !== 0 ||
+    effectiveBrightness !== 0 ||
+    hasBalance
+  ) {
     const contrastFactor =
       (259 * (effectiveContrast + 255)) / (255 * (259 - effectiveContrast));
+    const satFactor = 1 + sat / 50;
 
     for (let i = 0; i < d.length; i += 4) {
       let r = d[i];
@@ -548,11 +574,25 @@ function applyPixelFilter(
       if (filter === 'xerox-bw') {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         r = g = b = lum;
+      } else {
+        if (rShift !== 0 || gShift !== 0 || bShift !== 0) {
+          r += rShift * 1.5;
+          g += gShift * 1.5;
+          b += bShift * 1.5;
+        }
+        if (sat !== 0) {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          r = lum + (r - lum) * satFactor;
+          g = lum + (g - lum) * satFactor;
+          b = lum + (b - lum) * satFactor;
+        }
       }
 
-      r = contrastFactor * (r - 128) + 128 + effectiveBrightness * 1.6;
-      g = contrastFactor * (g - 128) + 128 + effectiveBrightness * 1.6;
-      b = contrastFactor * (b - 128) + 128 + effectiveBrightness * 1.6;
+      if (effectiveContrast !== 0 || effectiveBrightness !== 0) {
+        r = contrastFactor * (r - 128) + 128 + effectiveBrightness * 1.6;
+        g = contrastFactor * (g - 128) + 128 + effectiveBrightness * 1.6;
+        b = contrastFactor * (b - 128) + 128 + effectiveBrightness * 1.6;
+      }
 
       d[i] = Math.max(0, Math.min(255, r));
       d[i + 1] = Math.max(0, Math.min(255, g));
@@ -736,7 +776,13 @@ export async function renderTransformedImage(
     transform.filter,
     transform.brightness,
     transform.contrast,
-    Boolean(transform.autoColor)
+    Boolean(transform.autoColor),
+    {
+      saturation: transform.saturation,
+      redBalance: transform.redBalance,
+      greenBalance: transform.greenBalance,
+      blueBalance: transform.blueBalance,
+    }
   );
 
   return outCanvas.toDataURL('image/jpeg', 0.94);

@@ -7,11 +7,9 @@ import {
   X,
   Square,
   Maximize2,
-  Wand2,
 } from 'lucide-react';
 import type {
   CropRect,
-  FilterPreset,
   ImageTransform,
   QuadCorners,
 } from '../types/print';
@@ -612,120 +610,31 @@ export const CropPreviewModal: React.FC<CropPreviewModalProps> = ({
                 </button>
               </div>
 
-              {/* 1-Click Auto Color, Brightness & Contrast Correction */}
-              <button
-                type="button"
-                onClick={() =>
-                  setTransform((p) => ({ ...p, autoColor: !p.autoColor }))
-                }
-                className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  transform.autoColor
-                    ? 'border-blue-700 bg-blue-700 text-white'
-                    : 'border-blue-200 bg-blue-50/70 text-blue-800 hover:bg-blue-100'
-                }`}
-              >
-                <Wand2 className="h-3.5 w-3.5 shrink-0" />
-                <span>{transform.autoColor ? t.autoColorOn : t.autoColorFixBtn}</span>
-              </button>
-
-              {/* Print Tone Filter */}
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  {t.printToneLabel}
-                </label>
-                <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-200/70 p-1">
-                  {(
-                    [
-                      ['original', t.toneOriginal],
-                      ['xerox-bw', t.toneBw],
-                      ['enhanced', t.toneEnhanced],
-                    ] as [FilterPreset, string][]
-                  ).map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setTransform((p) => ({ ...p, filter: val }))}
-                      className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors truncate ${
-                        transform.filter === val
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Sliders */}
-              <div className="space-y-2.5">
-                {cropMode === 'rect' && (
-                  <div>
-                    <div className="mb-0.5 flex justify-between text-xs text-slate-600">
-                      <span>{t.cropTiltLabel}</span>
-                      <span className="font-mono-tabular">
-                        {transform.tilt.toFixed(1)}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-8}
-                      max={8}
-                      step={0.5}
-                      value={transform.tilt}
-                      onChange={(e) =>
-                        setTransform((p) => ({
-                          ...p,
-                          tilt: parseFloat(e.target.value),
-                        }))
-                      }
-                      className="w-full accent-blue-700"
-                    />
-                  </div>
-                )}
-
+              {/* Fine Straightening Tilt Slider (Crop only) */}
+              {cropMode === 'rect' && (
                 <div>
                   <div className="mb-0.5 flex justify-between text-xs text-slate-600">
-                    <span>{t.cropBrightnessLabel}</span>
-                    <span className="font-mono-tabular">{transform.brightness}</span>
+                    <span>{t.cropTiltLabel}</span>
+                    <span className="font-mono-tabular">
+                      {transform.tilt.toFixed(1)}°
+                    </span>
                   </div>
                   <input
                     type="range"
-                    min={-30}
-                    max={30}
-                    step={2}
-                    value={transform.brightness}
+                    min={-8}
+                    max={8}
+                    step={0.5}
+                    value={transform.tilt}
                     onChange={(e) =>
                       setTransform((p) => ({
                         ...p,
-                        brightness: parseInt(e.target.value, 10),
+                        tilt: parseFloat(e.target.value),
                       }))
                     }
                     className="w-full accent-blue-700"
                   />
                 </div>
-
-                <div>
-                  <div className="mb-0.5 flex justify-between text-xs text-slate-600">
-                    <span>{t.cropContrastLabel}</span>
-                    <span className="font-mono-tabular">{transform.contrast}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-30}
-                    max={30}
-                    step={2}
-                    value={transform.contrast}
-                    onChange={(e) =>
-                      setTransform((p) => ({
-                        ...p,
-                        contrast: parseInt(e.target.value, 10),
-                      }))
-                    }
-                    className="w-full accent-blue-700"
-                  />
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Footer actions */}

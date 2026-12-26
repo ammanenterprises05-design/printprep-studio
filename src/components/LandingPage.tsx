@@ -65,16 +65,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const trialDays = Math.max(1, config.trialDays || 3);
   const monthlyPrice = config.monthlyPriceInr || 199;
   const quarterlyPrice = config.quarterlyPriceInr || 499;
-  const yearlyPrice = config.yearlyPriceInr || 1499;
   const addonMonthlyPrice = config.addonMonthlyPriceInr ?? 99;
-  const addonYearlyPrice = config.addonYearlyPriceInr ?? 799;
 
   const extraPcCount = Math.max(0, selectedPcCount - 1);
   const totalAddonMonthly = monthlyPrice + extraPcCount * addonMonthlyPrice;
-  const totalAddonYearly = yearlyPrice + extraPcCount * addonYearlyPrice;
+  const totalAddonQuarterly = quarterlyPrice + extraPcCount * addonMonthlyPrice * 3;
 
   const quarterlySavings = Math.max(0, monthlyPrice * 3 - quarterlyPrice);
-  const yearlySavings = Math.max(0, monthlyPrice * 12 - yearlyPrice);
 
   const navLinks = [
     { href: '#home', label: isTa ? 'முகப்பு' : 'Home' },
@@ -581,7 +578,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
             </div>
 
-            <div className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
               {/* Trial Plan — Teal */}
               <div className="card-3d card-3d-interactive flex flex-col justify-between rounded-2xl border-teal-200 border-b-teal-600 bg-gradient-to-br from-teal-50/80 to-white p-6">
                 <div>
@@ -733,64 +730,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   {isTa ? 'காலாண்டு தேர்வு செய்' : 'Choose Quarterly'}
                 </button>
               </div>
-
-              {/* Yearly Plan — Indigo */}
-              <div className="card-3d card-3d-interactive flex flex-col justify-between rounded-2xl border-indigo-200 border-b-indigo-600 bg-gradient-to-br from-indigo-50/80 to-white p-6">
-                <div>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <h3 className="font-display text-base font-extrabold text-indigo-900">
-                      {isTa ? 'வருடாந்திரம்' : 'Yearly'}
-                    </h3>
-                    {yearlySavings > 0 && (
-                      <span className="text-[11px] font-bold text-indigo-700 tabular-nums">
-                        {isTa ? `சேமிப்பு ${formatInr(yearlySavings)}` : `Save ${formatInr(yearlySavings)}`}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-4 flex items-baseline gap-1.5">
-                    <span className="font-display text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
-                      {formatInr(yearlyPrice)}
-                    </span>
-                    <span className="text-xs font-semibold text-indigo-700">
-                      / {isTa ? 'வருடம்' : 'year'}
-                    </span>
-                  </div>
-                  <p className="mt-3 text-xs leading-relaxed text-slate-600">
-                    {isTa
-                      ? 'வருடம் முழுவதும் கவலையில்லாமல் பயன்படுத்த மிகக் குறைந்த கட்டணம்.'
-                      : 'Lowest effective rate for established print and browsing shops.'}
-                  </p>
-                  <ul className="mt-5 space-y-2.5 text-xs text-slate-700">
-                    <li className="flex items-start gap-2">
-                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                      <span>{isTa ? 'காலாண்டுத் திட்டத்தின் அனைத்தும்' : 'Everything in Quarterly'}</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                      <span>
-                        {isTa
-                          ? `மாதம் சுமார் ${formatInr(yearlyPrice / 12)} மட்டுமே`
-                          : `About ${formatInr(yearlyPrice / 12)} per month`}
-                      </span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                      <span>{isTa ? 'முழு 12 மாத சேவை' : 'Full 365-day license'}</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                      <span>{isTa ? 'நேரடி நிறுவல் உதவி' : 'Direct setup assistance'}</span>
-                    </li>
-                  </ul>
-                </div>
-                <button
-                  type="button"
-                  onClick={onOpenLogin}
-                  className="btn-3d btn-3d-violet mt-7 w-full rounded-xl px-4 py-2.5 text-xs font-bold"
-                >
-                  {isTa ? 'வருடாந்திரம் தேர்வு செய்' : 'Choose Yearly'}
-                </button>
-              </div>
             </div>
 
             {/* Multi-PC Shop Add-On Calculator */}
@@ -807,8 +746,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </h3>
                   <p className="mt-2 text-xs leading-relaxed text-slate-600 sm:text-sm">
                     {isTa
-                      ? `ஒரே கடை ID-யில் எத்தனை சிஸ்டம் வேண்டுமானாலும் சேர்க்கலாம் (+${formatInr(addonYearlyPrice)}/PC வருடத்திற்கு). கம்ப்யூட்டர் மாற்றினால் பழைய சிஸ்டத்தில் Logout செய்துவிட்டு புதிய சிஸ்டத்தில் உடனே Login செய்யலாம்!`
-                      : `Run the same shop ID on 2, 3, or more counters simultaneously (+${formatInr(addonYearlyPrice)}/PC yearly). Switching laptops? Just sign out on the old PC and sign in on the new one anytime.`}
+                      ? `ஒரே கடை ID-யில் எத்தனை சிஸ்டம் வேண்டுமானாலும் சேர்க்கலாம் (+${formatInr(addonMonthlyPrice)}/PC மாதம்). கம்ப்யூட்டர் மாற்றினால் பழைய சிஸ்டத்தில் Logout செய்துவிட்டு புதிய சிஸ்டத்தில் உடனே Login செய்யலாம்!`
+                      : `Run the same shop ID on 2, 3, or more counters simultaneously (+${formatInr(addonMonthlyPrice)}/PC monthly). Switching laptops? Just sign out on the old PC and sign in on the new one anytime.`}
                   </p>
 
                   <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -847,14 +786,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-center shadow-2xs">
                     <p className="text-[11px] font-bold text-emerald-800">
-                      {selectedPcCount} PC · {isTa ? 'வருடம்' : 'Yearly'}
+                      {selectedPcCount} PC · {isTa ? 'காலாண்டு (3 மா.)' : 'Quarterly'}
                     </p>
                     <p className="font-display mt-1 text-2xl font-black text-emerald-950 tabular-nums">
-                      {formatInr(totalAddonYearly)}
+                      {formatInr(totalAddonQuarterly)}
                     </p>
                     <p className="mt-0.5 text-[10px] font-semibold text-emerald-700">
                       {extraPcCount > 0
-                        ? `${formatInr(yearlyPrice)} + ${extraPcCount}×${formatInr(addonYearlyPrice)}`
+                        ? `${formatInr(quarterlyPrice)} + ${extraPcCount}×${formatInr(addonMonthlyPrice * 3)}`
                         : isTa
                         ? 'சிறந்த சேமிப்பு'
                         : 'Best value'}

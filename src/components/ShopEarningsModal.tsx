@@ -56,7 +56,9 @@ export const ShopEarningsModal: React.FC<ShopEarningsModalProps> = ({
     idCardColorRateInr: rates.idCardColorRateInr,
     idCardBwRateInr: rates.idCardBwRateInr,
     bwPageRateInr: rates.bwPageRateInr,
+    bwDoublePageRateInr: rates.bwDoublePageRateInr,
     colorPageRateInr: rates.colorPageRateInr,
+    colorDoublePageRateInr: rates.colorDoublePageRateInr,
     passportSheetRateInr: rates.passportSheetRateInr,
     photoSheetRateInr: rates.photoSheetRateInr,
     ratesConfigured: rates.ratesConfigured,
@@ -203,7 +205,7 @@ export const ShopEarningsModal: React.FC<ShopEarningsModalProps> = ({
               </h3>
               <p className="text-xs text-slate-500">
                 {rates.ratesConfigured
-                  ? `ID ₹${rates.idCardColorRateInr}/₹${rates.idCardBwRateInr} · Color ₹${rates.colorPageRateInr}/p · B&W ₹${rates.bwPageRateInr}/p`
+                  ? `Color ₹${rates.colorPageRateInr}/₹${rates.colorDoublePageRateInr} · B&W ₹${rates.bwPageRateInr}/₹${rates.bwDoublePageRateInr} · ID ₹${rates.idCardColorRateInr}/₹${rates.idCardBwRateInr}`
                   : t.ratesSetupSubtitle}
               </p>
             </div>
@@ -502,10 +504,12 @@ export const ShopEarningsModal: React.FC<ShopEarningsModalProps> = ({
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                 {(
                   [
+                    ['colorPageRateInr', t.rateColorPage],
+                    ['colorDoublePageRateInr', t.rateColorDoublePage],
+                    ['bwPageRateInr', t.rateBwPage],
+                    ['bwDoublePageRateInr', t.rateBwDoublePage],
                     ['idCardColorRateInr', t.rateIdCardColor],
                     ['idCardBwRateInr', t.rateIdCardBw],
-                    ['colorPageRateInr', t.rateColorPage],
-                    ['bwPageRateInr', t.rateBwPage],
                     ['passportSheetRateInr', t.ratePassportSheet],
                     ['photoSheetRateInr', t.ratePhotoSheet],
                   ] as const

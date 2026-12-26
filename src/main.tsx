@@ -5,7 +5,15 @@ import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({immediate: true});
+  registerSW({
+    immediate: false,
+    onNeedReload: () => {
+      // Never force-reload active upload or printing sessions; updates apply on next open.
+    },
+    onNeedRefresh: () => {
+      // Allow new versions to activate cleanly on the next fresh load.
+    },
+  });
 }
 
 createRoot(document.getElementById('root')!).render(

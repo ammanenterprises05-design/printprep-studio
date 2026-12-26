@@ -7,9 +7,9 @@ import {
   Plus,
   RotateCw,
   Shirt,
+  SlidersHorizontal,
   Trash2,
   Upload,
-  Wand2,
 } from 'lucide-react';
 import {
   DEFAULT_TRANSFORM,
@@ -33,6 +33,7 @@ import {
 } from '../utils/passportPresets';
 import { computePassportLayoutPlan } from '../utils/pdfTools';
 import { CropPreviewModal } from './CropPreviewModal';
+import { ColorBalanceModal, hasCustomColorBalance } from './ColorBalanceModal';
 
 const PassportEnhanceModal = lazy(() =>
   import('./PassportEnhanceModal').then((m) => ({
@@ -61,6 +62,7 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [balancingPhotoId, setBalancingPhotoId] = useState<string | null>(null);
   const [enhancingPhotoId, setEnhancingPhotoId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -176,26 +178,8 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
     );
   };
 
-  const toggleAutoColorPhoto = async (photo: PhotoItem) => {
-    const nextTransform: ImageTransform = {
-      ...photo.transform,
-      autoColor: !photo.transform.autoColor,
-    };
-    const preview = await renderTransformedImage(
-      photo.sourceDataUrl,
-      nextTransform,
-      1600
-    );
-    onChangePhotos(
-      photos.map((p) =>
-        p.id === photo.id
-          ? { ...p, transform: nextTransform, croppedPreviewUrl: preview }
-          : p
-      )
-    );
-  };
-
   const editingPhoto = photos.find((p) => p.id === editingPhotoId) ?? null;
+  const balancingPhoto = photos.find((p) => p.id === balancingPhotoId) ?? null;
   const enhancingPhoto = photos.find((p) => p.id === enhancingPhotoId) ?? null;
 
   return (
@@ -476,10 +460,22 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingPhotoId(photo.id)}
-                        className="flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                        className="flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
                       >
                         <Crop className="h-3 w-3" />
                         <span>{t.cropPreviewBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBalancingPhotoId(photo.id)}
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                          hasCustomColorBalance(photo.transform)
+                            ? 'border-amber-600 bg-amber-400 text-slate-950 ring-2 ring-amber-300/70'
+                            : 'border-amber-400 bg-amber-400 text-slate-950 hover:bg-amber-500'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        <span>{lang === 'ta' ? 'கலர் பேலன்ஸ்' : 'Color Balance'}</span>
                       </button>
                       <button
                         type="button"
@@ -494,18 +490,6 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
                       >
                         <Shirt className="h-3 w-3" />
                         <span>{lang === 'ta' ? 'BG / கோட்' : 'BG / Coat'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void toggleAutoColorPhoto(photo)}
-                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                          photo.transform.autoColor
-                            ? 'border-blue-700 bg-blue-700 text-white'
-                            : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
-                        }`}
-                      >
-                        <Wand2 className="h-3 w-3" />
-                        <span>{t.autoColorFixBtn}</span>
                       </button>
                       <button
                         type="button"
@@ -705,6 +689,30 @@ export const PassportPhotoStudio: React.FC<PassportPhotoStudioProps> = ({
               )
             );
             setEditingPhotoId(null);
+          }}
+        />
+      )}
+      {balancingPhoto && (
+        <ColorBalanceModal
+          title={`${balancingPhoto.fileName} (${activePreset.widthMm}×${activePreset.heightMm} mm)`}
+          sourceDataUrl={balancingPhoto.sourceDataUrl}
+          initialTransform={balancingPhoto.transform}
+          lang={lang}
+          t={t}
+          onClose={() => setBalancingPhotoId(null)}
+          onApply={(nextTransform, nextCroppedUrl) => {
+            onChangePhotos(
+              photos.map((p) =>
+                p.id === balancingPhoto.id
+                  ? {
+                      ...p,
+                      transform: nextTransform,
+                      croppedPreviewUrl: nextCroppedUrl,
+                    }
+                  : p
+              )
+            );
+            setBalancingPhotoId(null);
           }}
         />
       )}

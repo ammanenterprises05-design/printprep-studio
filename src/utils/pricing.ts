@@ -14,6 +14,11 @@ export interface BillCalculationResult {
   summary: string;
 }
 
+export interface PdfDocBillItem {
+  pages: number;
+  sides: 'single' | 'double';
+}
+
 export function calculateWorkspaceBill(params: {
   mode: AppMode;
   includeAllActive: boolean;
@@ -25,6 +30,7 @@ export function calculateWorkspaceBill(params: {
     idCardCopiesPerSheet: number;
     passportSheets: number;
     selectedPdfPages: number;
+    pdfDocItems?: PdfDocBillItem[];
     excelSheets: number;
     photoSheets: number;
   };
@@ -32,6 +38,10 @@ export function calculateWorkspaceBill(params: {
   const { mode, includeAllActive, colorMode, copies, rates, counts } = params;
   const mult = Math.max(1, Math.round(copies || 1));
   const isBw = colorMode === 'bw';
+  const singlePageRate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
+  const doubleSheetRate = isBw
+    ? rates.bwDoublePageRateInr
+    : rates.colorDoublePageRateInr;
 
   let amountInr = 0;
   let totalSheets = 0;
@@ -60,19 +70,54 @@ export function calculateWorkspaceBill(params: {
   }
 
   if (includeMode('pdf') && counts.selectedPdfPages > 0) {
-    const pages = counts.selectedPdfPages * mult;
-    const rate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
-    const sub = pages * rate;
-    amountInr += sub;
-    totalSheets += pages;
-    activeKinds.push('pdf');
-    parts.push(`PDF ${pages}p`);
+    const docItems = counts.pdfDocItems;
+    if (docItems && docItems.length > 0) {
+      let pdfSub = 0;
+      let pdfPhysicalSheets = 0;
+      let totalPages = 0;
+      let doubleDocsCount = 0;
+      let singleDocsCount = 0;
+
+      for (const item of docItems) {
+        const p = Math.max(0, Math.round(item.pages));
+        if (p === 0) continue;
+        totalPages += p * mult;
+        if (item.sides === 'double') {
+          const fullDouble = Math.floor(p / 2);
+          const oddRem = p % 2;
+          pdfSub += (fullDouble * doubleSheetRate + oddRem * singlePageRate) * mult;
+          pdfPhysicalSheets += (fullDouble + oddRem) * mult;
+          doubleDocsCount += 1;
+        } else {
+          pdfSub += p * singlePageRate * mult;
+          pdfPhysicalSheets += p * mult;
+          singleDocsCount += 1;
+        }
+      }
+
+      amountInr += pdfSub;
+      totalSheets += pdfPhysicalSheets;
+      activeKinds.push('pdf');
+      if (doubleDocsCount > 0 && singleDocsCount > 0) {
+        parts.push(`PDF ${totalPages}p (${pdfPhysicalSheets}sh · 1S+2S)`);
+      } else if (doubleDocsCount > 0) {
+        parts.push(`PDF ${totalPages}p (${pdfPhysicalSheets}sh · 2-Side)`);
+      } else {
+        parts.push(`PDF ${totalPages}p`);
+      }
+    } else {
+      const pages = counts.selectedPdfPages * mult;
+      const sub = pages * singlePageRate;
+      amountInr += sub;
+      totalSheets += pages;
+      activeKinds.push('pdf');
+      parts.push(`PDF ${pages}p`);
+    }
   }
 
   if (includeMode('excel') && counts.excelSheets > 0) {
     const pages = counts.excelSheets * mult;
-    const rate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
-    const sub = pages * rate;
+    const sub = pages * singlePageRate;
     amountInr += sub;
     totalSheets += pages;
     activeKinds.push('excel');
@@ -138,33 +183,64 @@ export function estimateLiveJobBill(
   }
 
   if (classified.pdfFiles.length > 0) {
-    const pages = classified.pdfFiles.reduce(
-      (sum, f) => sum + Math.max(1, f.pageCount ?? 1),
-      0
-    ) * mult;
-    const rate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
-    amountInr += pages * rate;
-    totalSheets += pages;
+    let pdfAmount = 0;
+    let pdfSheets = 0;
+    let totalPages = 0;
+    let anyDouble = false;
+    for (const f of classified.pdfFiles) {
+      const fPages = Math.max(1, f.pageCount ?? 1);
+      const fCopies = f.copies ? Math.max(1, Math.round(f.copies)) : mult;
+      const fIsBw = f.printColor ? f.printColor === 'bw' : isBw;
+      const fSingleRate = fIsBw ? rates.bwPageRateInr : rates.colorPageRateInr;
+      const fDoubleRate = fIsBw ? rates.bwDoublePageRateInr : rates.colorDoublePageRateInr;
+      totalPages += fPages * fCopies;
+      if (f.printSides === 'double') {
+        anyDouble = true;
+        const fullDouble = Math.floor(fPages / 2);
+        const oddRem = fPages % 2;
+        pdfAmount += (fullDouble * fDoubleRate + oddRem * fSingleRate) * fCopies;
+        pdfSheets += (fullDouble + oddRem) * fCopies;
+      } else {
+        pdfAmount += fPages * fSingleRate * fCopies;
+        pdfSheets += fPages * fCopies;
+      }
+    }
+    amountInr += pdfAmount;
+    totalSheets += pdfSheets;
     kinds.push('pdf');
-    parts.push(`PDF ${pages}p`);
+    parts.push(anyDouble ? `PDF ${totalPages}p (${pdfSheets}sh)` : `PDF ${totalPages}p`);
   }
 
   if (classified.wordFiles.length > 0) {
-    const docs = classified.wordFiles.length * mult;
-    const rate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
-    amountInr += docs * rate;
-    totalSheets += docs;
+    let wordAmount = 0;
+    let wordDocs = 0;
+    for (const f of classified.wordFiles) {
+      const fCopies = f.copies ? Math.max(1, Math.round(f.copies)) : mult;
+      const fIsBw = f.printColor ? f.printColor === 'bw' : isBw;
+      const rate = fIsBw ? rates.bwPageRateInr : rates.colorPageRateInr;
+      wordAmount += fCopies * rate;
+      wordDocs += fCopies;
+    }
+    amountInr += wordAmount;
+    totalSheets += wordDocs;
     kinds.push('pdf');
-    parts.push(`Word ${docs}`);
+    parts.push(`Word ${wordDocs}`);
   }
 
   if (classified.excelFiles.length > 0) {
-    const sheets = classified.excelFiles.length * mult;
-    const rate = isBw ? rates.bwPageRateInr : rates.colorPageRateInr;
-    amountInr += sheets * rate;
-    totalSheets += sheets;
+    let excelAmount = 0;
+    let excelSheets = 0;
+    for (const f of classified.excelFiles) {
+      const fCopies = f.copies ? Math.max(1, Math.round(f.copies)) : mult;
+      const fIsBw = f.printColor ? f.printColor === 'bw' : isBw;
+      const rate = fIsBw ? rates.bwPageRateInr : rates.colorPageRateInr;
+      excelAmount += fCopies * rate;
+      excelSheets += fCopies;
+    }
+    amountInr += excelAmount;
+    totalSheets += excelSheets;
     kinds.push('excel');
-    parts.push(`Excel ${sheets}sh`);
+    parts.push(`Excel ${excelSheets}sh`);
   }
 
   if (photoFilesCount > 0) {

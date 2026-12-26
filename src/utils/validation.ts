@@ -35,7 +35,18 @@ export const BLUEPRINT_LIMITS = {
   dayKeyPattern: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
   monthKeyPattern: /^[0-9]{4}-[0-9]{2}$/,
   upiPattern: /^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z]{2,32}$/,
+  distributorCodePattern: /^[A-Z0-9_\-]{3,24}$/,
+  distributorCodeMin: 3,
+  distributorCodeMax: 24,
+  commissionPctMax: 80,
 } as const;
+
+export function normalizeDistributorCode(raw: unknown): string {
+  return String(raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9_\-]/g, '')
+    .slice(0, BLUEPRINT_LIMITS.distributorCodeMax);
+}
 
 export function clampStr(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);

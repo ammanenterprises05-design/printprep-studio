@@ -8,9 +8,10 @@ import {
   MessageCircle,
   Printer,
   QrCode,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
-import type { PreparedA4Sheet } from '../types/print';
+import type { Lang, PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { buildCustomerSendUrl, normalizeWhatsappNumber } from '../utils/deskTransfer';
 
@@ -18,8 +19,11 @@ interface ShopQrModalProps {
   deskCode: string;
   shopName: string;
   shopPhone?: string;
+  perFileOptions?: boolean;
+  lang?: Lang;
   t: Translations;
   onSaveShopPhone?: (phone: string) => Promise<void>;
+  onTogglePerFileOptions?: (enabled: boolean) => Promise<void>;
   onPrintPosterSheet: (sheet: PreparedA4Sheet) => void;
   onOpenCustomerPreview: () => void;
   onClose: () => void;
@@ -136,24 +140,42 @@ export const ShopQrModal: React.FC<ShopQrModalProps> = ({
   deskCode,
   shopName,
   shopPhone = '',
+  perFileOptions = false,
+  lang = 'en',
   t,
   onSaveShopPhone,
+  onTogglePerFileOptions,
   onPrintPosterSheet,
   onOpenCustomerPreview,
   onClose,
 }) => {
+  const isTa = lang === 'ta';
   const [phoneInput, setPhoneInput] = useState(shopPhone);
   const [savingPhone, setSavingPhone] = useState(false);
   const [phoneSaved, setPhoneSaved] = useState(false);
+  const [savingOpts, setSavingOpts] = useState(false);
+  const [optsSaved, setOptsSaved] = useState(false);
 
   useEffect(() => {
     setPhoneInput(shopPhone);
   }, [shopPhone]);
 
-  const sendUrl = buildCustomerSendUrl(deskCode, shopName, shopPhone);
+  const sendUrl = buildCustomerSendUrl(deskCode, shopName, shopPhone, perFileOptions);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
   const [buildingPoster, setBuildingPoster] = useState(false);
+
+  const handleToggleOpts = async () => {
+    if (!onTogglePerFileOptions || savingOpts) return;
+    setSavingOpts(true);
+    try {
+      await onTogglePerFileOptions(!perFileOptions);
+      setOptsSaved(true);
+      setTimeout(() => setOptsSaved(false), 1800);
+    } finally {
+      setSavingOpts(false);
+    }
+  };
 
   const handleSavePhone = async () => {
     if (!onSaveShopPhone) return;
@@ -295,6 +317,55 @@ export const ShopQrModal: React.FC<ShopQrModalProps> = ({
               <p className="text-xs text-slate-700">{t.deskStep2}</p>
               <p className="text-xs text-slate-700">{t.deskStep3}</p>
             </div>
+
+            {onTogglePerFileOptions && (
+              <div
+                className={`rounded-xl border p-3.5 transition-colors ${
+                  perFileOptions
+                    ? 'border-amber-300 bg-amber-50/75'
+                    : 'border-slate-200 bg-slate-50/80'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <SlidersHorizontal
+                        className={`h-4 w-4 shrink-0 ${
+                          perFileOptions ? 'text-amber-600' : 'text-slate-500'
+                        }`}
+                      />
+                      <span>
+                        {isTa
+                          ? 'தனித்தனி ஃபைல் ஆப்ஷன்கள் (QR)'
+                          : 'Per-File Options on QR Page'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                      {isTa
+                        ? perFileOptions
+                          ? 'ON: கஸ்டமர் ஒவ்வொரு PDF/ஃபைலுக்கும் தனித்தனியாக B&W/Color, Copies, 1-Side/2-Side தேர்வு செய்யலாம்.'
+                          : 'OFF: கஸ்டமர் எல்லா ஃபைலுக்கும் ஒரே மாதிரி நேரடியாக அனுப்புவார்.'
+                        : perFileOptions
+                        ? 'ON: Customers can pick B&W/Color, Copies & 1-Side/2-Side separately for each file.'
+                        : 'OFF: Simple mode — customers send files directly with one common option.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingOpts}
+                    onClick={() => void handleToggleOpts()}
+                    aria-pressed={perFileOptions}
+                    className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-extrabold transition-all disabled:opacity-60 ${
+                      perFileOptions
+                        ? 'bg-amber-500 text-slate-950 shadow-xs hover:bg-amber-400'
+                        : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                    }`}
+                  >
+                    {savingOpts ? '...' : optsSaved ? '✓ OK' : perFileOptions ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {onSaveShopPhone && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2">

@@ -29,6 +29,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AppConfig,
   DeviceSession,
+  DistributorAccount,
+  DistributorCodeRecord,
+  DistributorInvite,
+  DistributorStatus,
   EffectiveAccessState,
   PaidPlanOption,
   PlanName,
@@ -45,6 +49,7 @@ import {
   clampInt,
   clampStr,
   generateSafeId,
+  normalizeDistributorCode,
 } from './validation';
 
 const app = initializeApp(firebaseConfig);
@@ -77,7 +82,45 @@ export const TRIAL_DURATION_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_STORAGE_KEY = 'pps_active_session_id';
 const DEVICE_ID_STORAGE_KEY = 'pps_device_id_v1';
+const REFERRAL_CODE_STORAGE_KEY = 'pps_distributor_ref_code_v1';
 let pendingFreshLoginClaim = false;
+
+export function captureReferralCodeFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('ref') || params.get('dist') || '';
+    const cleaned = normalizeDistributorCode(raw);
+    if (cleaned && BLUEPRINT_LIMITS.distributorCodePattern.test(cleaned)) {
+      window.localStorage.setItem(REFERRAL_CODE_STORAGE_KEY, cleaned);
+      return cleaned;
+    }
+  } catch {
+    // Ignore storage/URL read errors
+  }
+  return getStoredReferralCode();
+}
+
+export function getStoredReferralCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const stored = normalizeDistributorCode(
+      window.localStorage.getItem(REFERRAL_CODE_STORAGE_KEY) || ''
+    );
+    return BLUEPRINT_LIMITS.distributorCodePattern.test(stored) ? stored : '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearStoredReferralCode(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(REFERRAL_CODE_STORAGE_KEY);
+  } catch {
+    // Ignore storage clear errors
+  }
+}
 
 export function getOrCreateDeviceId(): string {
   try {
@@ -226,7 +269,9 @@ export const DEFAULT_SHOP_RATES: Omit<ShopPrintRates, 'shopUid' | 'updatedAtMs'>
   idCardColorRateInr: 30,
   idCardBwRateInr: 15,
   bwPageRateInr: 2,
+  bwDoublePageRateInr: 3,
   colorPageRateInr: 10,
+  colorDoublePageRateInr: 15,
   passportSheetRateInr: 50,
   photoSheetRateInr: 40,
   ratesConfigured: false,
@@ -315,6 +360,9 @@ function mapShopDoc(data: Record<string, unknown>, id: string): ShopAccount {
       BLUEPRINT_LIMITS.maxDevicesMax,
       1
     ),
+    distributorCode: String(data.distributorCode ?? ''),
+    distributorUid: String(data.distributorUid ?? ''),
+    qrPerFileOptions: Boolean(data.qrPerFileOptions ?? false),
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
@@ -350,9 +398,134 @@ function mapRequestDoc(
     paymentMethodNote: String(data.paymentMethodNote ?? ''),
     status: (data.status as 'pending' | 'approved' | 'rejected') ?? 'pending',
     adminNote: String(data.adminNote ?? ''),
+    distributorCode: String(data.distributorCode ?? ''),
+    distributorUid: String(data.distributorUid ?? ''),
+    submittedByRole:
+      data.submittedByRole === 'distributor' ? 'distributor' : 'shop',
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
+}
+
+function mapDistributorInviteDoc(
+  data: Record<string, unknown>,
+  id: string
+): DistributorInvite {
+  return {
+    inviteId: String(data.inviteId ?? id),
+    email: String(data.email ?? '').toLowerCase(),
+    name: String(data.name ?? ''),
+    phone: String(data.phone ?? ''),
+    code: normalizeDistributorCode(data.code),
+    commissionPct: clampInt(
+      data.commissionPct,
+      0,
+      BLUEPRINT_LIMITS.commissionPctMax,
+      20
+    ),
+    wholesaleMonthlyInr: clampInt(
+      data.wholesaleMonthlyInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxMonthly,
+      0
+    ),
+    wholesaleQuarterlyInr: clampInt(
+      data.wholesaleQuarterlyInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxQuarterly,
+      0
+    ),
+    wholesaleYearlyInr: clampInt(
+      data.wholesaleYearlyInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxYearly,
+      0
+    ),
+    status: data.status === 'suspended' ? 'suspended' : 'active',
+    claimedUid: String(data.claimedUid ?? ''),
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+function mapDistributorAccountDoc(
+  data: Record<string, unknown>,
+  id: string
+): DistributorAccount {
+  return {
+    uid: String(data.uid ?? id),
+    inviteId: String(data.inviteId ?? ''),
+    email: String(data.email ?? '').toLowerCase(),
+    name: String(data.name ?? ''),
+    phone: String(data.phone ?? ''),
+    code: normalizeDistributorCode(data.code),
+    commissionPct: clampInt(
+      data.commissionPct,
+      0,
+      BLUEPRINT_LIMITS.commissionPctMax,
+      20
+    ),
+    wholesaleMonthlyInr: clampInt(
+      data.wholesaleMonthlyInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxMonthly,
+      0
+    ),
+    wholesaleQuarterlyInr: clampInt(
+      data.wholesaleQuarterlyInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxQuarterly,
+      0
+    ),
+    wholesaleYearlyInr: clampInt(
+      data.wholesaleYearlyInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxYearly,
+      0
+    ),
+    status: data.status === 'suspended' ? 'suspended' : 'active',
+    createdAtMs: tsToMs(data.createdAt),
+    updatedAtMs: tsToMs(data.updatedAt),
+  };
+}
+
+export async function computeDistributorInviteId(email: string): Promise<string> {
+  const normalized = email.trim().toLowerCase();
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const bytes = new TextEncoder().encode(normalized);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `DINV-${hex.slice(0, 24).toUpperCase()}`;
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `DINV-${(hash >>> 0).toString(16).padStart(8, '0').toUpperCase()}`;
+}
+
+export async function lookupDistributorCode(
+  rawCode: string
+): Promise<DistributorCodeRecord | null> {
+  const code = normalizeDistributorCode(rawCode);
+  if (!BLUEPRINT_LIMITS.distributorCodePattern.test(code)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'distributorCodes', code));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      code: normalizeDistributorCode(d.code ?? snap.id),
+      distributorUid: String(d.distributorUid ?? ''),
+      distributorName: String(d.distributorName ?? ''),
+      status: d.status === 'suspended' ? 'suspended' : 'active',
+      updatedAtMs: tsToMs(d.updatedAt),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function signInWithGoogle() {
@@ -469,6 +642,16 @@ export async function ensureShopAccount(user: User): Promise<{
     BLUEPRINT_LIMITS.shopNameMax
   );
   const deskCreds = await generateDeskCredentials();
+  const storedRef = getStoredReferralCode();
+  let verifiedDistCode = '';
+  let verifiedDistUid = '';
+  if (storedRef) {
+    const rec = await lookupDistributorCode(storedRef);
+    if (rec && rec.status === 'active') {
+      verifiedDistCode = rec.code;
+      verifiedDistUid = rec.distributorUid || '';
+    }
+  }
 
   try {
     await setDoc(ref, {
@@ -488,9 +671,14 @@ export async function ensureShopAccount(user: User): Promise<{
       subscriptionExpiresAtMs: 0,
       lastKeyUsed: '',
       maxDevices: 1,
+      distributorCode: verifiedDistCode,
+      distributorUid: verifiedDistUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    if (verifiedDistCode) {
+      clearStoredReferralCode();
+    }
     const created = await getDoc(ref);
     if (created.exists()) {
       return {
@@ -520,6 +708,8 @@ export async function ensureShopAccount(user: User): Promise<{
       subscriptionExpiresAtMs: 0,
       lastKeyUsed: '',
       maxDevices: 1,
+      distributorCode: verifiedDistCode,
+      distributorUid: verifiedDistUid,
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
     },
@@ -685,6 +875,8 @@ export async function updateShopProfile(
     address: string;
     displayName: string;
     profileCompleted?: boolean;
+    distributorCode?: string;
+    distributorUid?: string;
   }
 ): Promise<void> {
   const path = `shops/${uid}`;
@@ -696,14 +888,42 @@ export async function updateShopProfile(
     profile.profileCompleted ??
     Boolean(cleanOwner && cleanShop && cleanPhone && cleanAddr);
 
+  const payload: Record<string, unknown> = {
+    ownerName: cleanOwner,
+    shopName: cleanShop,
+    phone: cleanPhone,
+    address: cleanAddr,
+    displayName: clampStr(profile.displayName || cleanOwner, BLUEPRINT_LIMITS.displayNameMax),
+    profileCompleted: completed,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (profile.distributorCode !== undefined) {
+    const cleanCode = normalizeDistributorCode(profile.distributorCode);
+    if (cleanCode && BLUEPRINT_LIMITS.distributorCodePattern.test(cleanCode)) {
+      payload.distributorCode = cleanCode;
+      payload.distributorUid = clampStr(
+        profile.distributorUid || '',
+        BLUEPRINT_LIMITS.uidMax
+      );
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'shops', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateShopQrOptions(
+  uid: string,
+  qrPerFileOptions: boolean
+): Promise<void> {
+  const path = `shops/${uid}`;
   try {
     await updateDoc(doc(db, 'shops', uid), {
-      ownerName: cleanOwner,
-      shopName: cleanShop,
-      phone: cleanPhone,
-      address: cleanAddr,
-      displayName: clampStr(profile.displayName || cleanOwner, BLUEPRINT_LIMITS.displayNameMax),
-      profileCompleted: completed,
+      qrPerFileOptions: Boolean(qrPerFileOptions),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -767,6 +987,9 @@ export async function submitSubscriptionRequest(params: {
     BLUEPRINT_LIMITS.paymentNoteMax
   );
 
+  const distCode = normalizeDistributorCode(params.shop.distributorCode || '');
+  const distUid = clampStr(params.shop.distributorUid || '', BLUEPRINT_LIMITS.uidMax);
+
   try {
     await setDoc(reqRef, {
       requestId,
@@ -780,6 +1003,9 @@ export async function submitSubscriptionRequest(params: {
       paymentMethodNote: cleanNote,
       status: 'pending',
       adminNote: '',
+      distributorCode: distCode,
+      distributorUid: distUid,
+      submittedByRole: 'shop',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -798,6 +1024,9 @@ export async function submitSubscriptionRequest(params: {
           paymentMethodNote: cleanNote,
           status: 'pending',
           adminNote: '',
+          distributorCode: distCode,
+          distributorUid: distUid,
+          submittedByRole: 'shop',
           createdAtMs: Date.now(),
           updatedAtMs: Date.now(),
         };
@@ -1105,12 +1334,20 @@ export function getLocalMonthKey(date = new Date()): string {
 }
 
 function mapShopRatesDoc(data: Record<string, unknown>, uid: string): ShopPrintRates {
+  const bwSingle = Number(data.bwPageRateInr ?? DEFAULT_SHOP_RATES.bwPageRateInr);
+  const colorSingle = Number(data.colorPageRateInr ?? DEFAULT_SHOP_RATES.colorPageRateInr);
   return {
     shopUid: String(data.shopUid ?? uid),
     idCardColorRateInr: Number(data.idCardColorRateInr ?? DEFAULT_SHOP_RATES.idCardColorRateInr),
     idCardBwRateInr: Number(data.idCardBwRateInr ?? DEFAULT_SHOP_RATES.idCardBwRateInr),
-    bwPageRateInr: Number(data.bwPageRateInr ?? DEFAULT_SHOP_RATES.bwPageRateInr),
-    colorPageRateInr: Number(data.colorPageRateInr ?? DEFAULT_SHOP_RATES.colorPageRateInr),
+    bwPageRateInr: bwSingle,
+    bwDoublePageRateInr: Number(
+      data.bwDoublePageRateInr ?? Math.min(BLUEPRINT_LIMITS.rateMax, bwSingle * 2)
+    ),
+    colorPageRateInr: colorSingle,
+    colorDoublePageRateInr: Number(
+      data.colorDoublePageRateInr ?? Math.min(BLUEPRINT_LIMITS.rateMax, colorSingle * 2)
+    ),
     passportSheetRateInr: Number(data.passportSheetRateInr ?? DEFAULT_SHOP_RATES.passportSheetRateInr),
     photoSheetRateInr: Number(data.photoSheetRateInr ?? DEFAULT_SHOP_RATES.photoSheetRateInr),
     ratesConfigured: Boolean(data.ratesConfigured ?? false),
@@ -1164,7 +1401,9 @@ export async function saveShopRates(
     idCardColorRateInr: clampInt(rates.idCardColorRateInr, 0, BLUEPRINT_LIMITS.rateMax, 30),
     idCardBwRateInr: clampInt(rates.idCardBwRateInr, 0, BLUEPRINT_LIMITS.rateMax, 15),
     bwPageRateInr: clampInt(rates.bwPageRateInr, 0, BLUEPRINT_LIMITS.rateMax, 2),
+    bwDoublePageRateInr: clampInt(rates.bwDoublePageRateInr, 0, BLUEPRINT_LIMITS.rateMax, 3),
     colorPageRateInr: clampInt(rates.colorPageRateInr, 0, BLUEPRINT_LIMITS.rateMax, 10),
+    colorDoublePageRateInr: clampInt(rates.colorDoublePageRateInr, 0, BLUEPRINT_LIMITS.rateMax, 15),
     passportSheetRateInr: clampInt(rates.passportSheetRateInr, 0, BLUEPRINT_LIMITS.rateMax, 50),
     photoSheetRateInr: clampInt(rates.photoSheetRateInr, 0, BLUEPRINT_LIMITS.rateMax, 40),
     ratesConfigured: Boolean(rates.ratesConfigured),
@@ -1294,5 +1533,348 @@ export async function adminListEarningsByMonth(
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// ---------- Distributor / Reseller API Functions ----------
+
+export async function getOrClaimDistributorAccount(
+  user: User
+): Promise<DistributorAccount | null> {
+  if (!user.emailVerified || !user.email) return null;
+  const distRef = doc(db, 'distributors', user.uid);
+  try {
+    const existingSnap = await getDoc(distRef);
+    if (existingSnap.exists()) {
+      return mapDistributorAccountDoc(existingSnap.data(), existingSnap.id);
+    }
+  } catch {
+    return null;
+  }
+
+  const normalizedEmail = user.email.trim().toLowerCase();
+  const inviteId = await computeDistributorInviteId(normalizedEmail);
+  const inviteRef = doc(db, 'distributorInvites', inviteId);
+  let inviteSnap;
+  try {
+    inviteSnap = await getDoc(inviteRef);
+  } catch {
+    return null;
+  }
+  if (!inviteSnap.exists()) return null;
+
+  const invite = mapDistributorInviteDoc(inviteSnap.data(), inviteSnap.id);
+  if (invite.status !== 'active' || invite.email !== normalizedEmail) {
+    return null;
+  }
+
+  const codeRef = doc(db, 'distributorCodes', invite.code);
+  const batch = writeBatch(db);
+  batch.set(distRef, {
+    uid: user.uid,
+    inviteId: invite.inviteId,
+    email: normalizedEmail,
+    name: clampStr(invite.name, BLUEPRINT_LIMITS.ownerNameMax),
+    phone: clampStr(invite.phone, BLUEPRINT_LIMITS.phoneMax),
+    code: invite.code,
+    commissionPct: invite.commissionPct,
+    wholesaleMonthlyInr: invite.wholesaleMonthlyInr,
+    wholesaleQuarterlyInr: invite.wholesaleQuarterlyInr,
+    wholesaleYearlyInr: invite.wholesaleYearlyInr,
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(inviteRef, {
+    claimedUid: user.uid,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(codeRef, {
+    distributorUid: user.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    const claimed = await getDoc(distRef);
+    if (claimed.exists()) {
+      return mapDistributorAccountDoc(claimed.data(), claimed.id);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `distributors/${user.uid}`);
+  }
+  return null;
+}
+
+export async function adminListDistributors(): Promise<DistributorInvite[]> {
+  const path = 'distributorInvites';
+  try {
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapDistributorInviteDoc(d.data(), d.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminSaveDistributor(params: {
+  email: string;
+  name: string;
+  phone: string;
+  code: string;
+  commissionPct: number;
+  wholesaleMonthlyInr: number;
+  wholesaleQuarterlyInr: number;
+  wholesaleYearlyInr?: number;
+  status: DistributorStatus;
+  existing?: DistributorInvite | null;
+}): Promise<DistributorInvite> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  const cleanName = clampStr(params.name, BLUEPRINT_LIMITS.ownerNameMax);
+  const cleanPhone = clampStr(params.phone, BLUEPRINT_LIMITS.phoneMax);
+  const cleanCode = normalizeDistributorCode(params.code);
+  const commissionPct = clampInt(
+    params.commissionPct,
+    0,
+    BLUEPRINT_LIMITS.commissionPctMax,
+    20
+  );
+  const wholesaleMonthlyInr = clampInt(
+    params.wholesaleMonthlyInr,
+    0,
+    BLUEPRINT_LIMITS.priceMaxMonthly,
+    0
+  );
+  const wholesaleQuarterlyInr = clampInt(
+    params.wholesaleQuarterlyInr,
+    0,
+    BLUEPRINT_LIMITS.priceMaxQuarterly,
+    0
+  );
+  const wholesaleYearlyInr = clampInt(
+    params.wholesaleYearlyInr ?? params.existing?.wholesaleYearlyInr ?? 0,
+    0,
+    BLUEPRINT_LIMITS.priceMaxYearly,
+    0
+  );
+  const status: DistributorStatus =
+    params.status === 'suspended' ? 'suspended' : 'active';
+
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+  if (!cleanName || cleanName.length < 2) {
+    throw new Error('Please enter distributor name.');
+  }
+  if (!BLUEPRINT_LIMITS.distributorCodePattern.test(cleanCode)) {
+    throw new Error('Referral code must be 3–24 chars (A-Z, 0-9, _ or -).');
+  }
+
+  const inviteId = params.existing?.inviteId || (await computeDistributorInviteId(cleanEmail));
+  const inviteRef = doc(db, 'distributorInvites', inviteId);
+  const codeRef = doc(db, 'distributorCodes', cleanCode);
+
+  // Prevent accidentally hijacking another distributor's code
+  if (!params.existing || params.existing.code !== cleanCode) {
+    const codeSnap = await getDoc(codeRef);
+    if (codeSnap.exists()) {
+      throw new Error(`Code "${cleanCode}" is already taken by another distributor.`);
+    }
+  }
+
+  const claimedUid = params.existing?.claimedUid || '';
+  const batch = writeBatch(db);
+
+  if (params.existing) {
+    batch.update(inviteRef, {
+      name: cleanName,
+      phone: cleanPhone,
+      code: cleanCode,
+      commissionPct,
+      wholesaleMonthlyInr,
+      wholesaleQuarterlyInr,
+      wholesaleYearlyInr,
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(inviteRef, {
+      inviteId,
+      email: clampStr(cleanEmail, BLUEPRINT_LIMITS.emailMax),
+      name: cleanName,
+      phone: cleanPhone,
+      code: cleanCode,
+      commissionPct,
+      wholesaleMonthlyInr,
+      wholesaleQuarterlyInr,
+      wholesaleYearlyInr,
+      status,
+      claimedUid: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(codeRef, {
+    code: cleanCode,
+    distributorUid: claimedUid,
+    distributorName: cleanName,
+    status,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (claimedUid) {
+    const distRef = doc(db, 'distributors', claimedUid);
+    batch.update(distRef, {
+      name: cleanName,
+      phone: cleanPhone,
+      code: cleanCode,
+      commissionPct,
+      wholesaleMonthlyInr,
+      wholesaleQuarterlyInr,
+      wholesaleYearlyInr,
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    return {
+      inviteId,
+      email: cleanEmail,
+      name: cleanName,
+      phone: cleanPhone,
+      code: cleanCode,
+      commissionPct,
+      wholesaleMonthlyInr,
+      wholesaleQuarterlyInr,
+      wholesaleYearlyInr,
+      status,
+      claimedUid,
+      createdAtMs: params.existing?.createdAtMs || Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `distributorInvites/${inviteId}`);
+  }
+}
+
+export async function adminSetDistributorStatus(
+  invite: DistributorInvite,
+  status: DistributorStatus
+): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'distributorInvites', invite.inviteId), {
+    status,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'distributorCodes', invite.code), {
+    status,
+    updatedAt: serverTimestamp(),
+  });
+  if (invite.claimedUid) {
+    batch.update(doc(db, 'distributors', invite.claimedUid), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `distributorInvites/${invite.inviteId}`
+    );
+  }
+}
+
+export async function distributorListMyShops(
+  distributorCode: string
+): Promise<ShopAccount[]> {
+  const cleanCode = normalizeDistributorCode(distributorCode);
+  if (!BLUEPRINT_LIMITS.distributorCodePattern.test(cleanCode)) return [];
+  const path = 'shops';
+  try {
+    const q = query(
+      collection(db, path),
+      where('distributorCode', '==', cleanCode),
+      limit(150)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapShopDoc(d.data(), d.id))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function distributorListMyRequests(
+  distributorCode: string
+): Promise<SubscriptionRequest[]> {
+  const cleanCode = normalizeDistributorCode(distributorCode);
+  if (!BLUEPRINT_LIMITS.distributorCodePattern.test(cleanCode)) return [];
+  const path = 'subscriptionRequests';
+  try {
+    const q = query(
+      collection(db, path),
+      where('distributorCode', '==', cleanCode),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapRequestDoc(d.data(), d.id))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function distributorSubmitActivationRequest(params: {
+  distributor: DistributorAccount;
+  shop: ShopAccount;
+  planRequested: PaidPlanOption;
+  paymentMethodNote: string;
+}): Promise<SubscriptionRequest> {
+  const requestId = generateSafeId('REQ');
+  const path = `subscriptionRequests/${requestId}`;
+  const reqRef = doc(db, 'subscriptionRequests', requestId);
+  const cleanNote = clampStr(
+    params.paymentMethodNote || `Submitted by Distributor ${params.distributor.code}`,
+    BLUEPRINT_LIMITS.paymentNoteMax
+  );
+  const payload = {
+    requestId,
+    shopUid: params.shop.uid,
+    shopEmail: clampStr(params.shop.email, BLUEPRINT_LIMITS.emailMax),
+    ownerName: clampStr(
+      params.shop.ownerName || params.shop.displayName,
+      BLUEPRINT_LIMITS.ownerNameMax
+    ),
+    shopName: clampStr(params.shop.shopName, BLUEPRINT_LIMITS.shopNameMax),
+    phone: clampStr(params.shop.phone, BLUEPRINT_LIMITS.phoneMax),
+    address: clampStr(params.shop.address, BLUEPRINT_LIMITS.addressMax),
+    planRequested: params.planRequested,
+    paymentMethodNote: cleanNote,
+    status: 'pending' as const,
+    adminNote: '',
+    distributorCode: params.distributor.code,
+    distributorUid: params.distributor.uid,
+    submittedByRole: 'distributor' as const,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(reqRef, payload);
+    return {
+      ...payload,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }

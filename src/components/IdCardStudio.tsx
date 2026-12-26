@@ -9,7 +9,7 @@ import {
   Upload,
   CreditCard,
   RefreshCw,
-  Wand2,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import {
@@ -17,6 +17,7 @@ import {
   type IdCardSettings,
   type IdCardSide,
   type ImageTransform,
+  type Lang,
 } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import {
@@ -28,11 +29,13 @@ import {
 } from '../utils/imageProcessing';
 import { renderPdfPageAsImage } from '../utils/pdfTools';
 import { CropPreviewModal } from './CropPreviewModal';
+import { ColorBalanceModal, hasCustomColorBalance } from './ColorBalanceModal';
 
 interface IdCardStudioProps {
   front: IdCardSide | null;
   back: IdCardSide | null;
   settings: IdCardSettings;
+  lang?: Lang;
   t: Translations;
   onChangeFront: (side: IdCardSide | null) => void;
   onChangeBack: (side: IdCardSide | null) => void;
@@ -49,6 +52,7 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
   front,
   back,
   settings,
+  lang = 'en',
   t,
   onChangeFront,
   onChangeBack,
@@ -56,9 +60,11 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
   onMoveToPhotos,
   onRequestPasswordUnlock,
 }) => {
+  const isTa = lang === 'ta';
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
   const [editingSide, setEditingSide] = useState<'front' | 'back' | null>(null);
+  const [balancingSide, setBalancingSide] = useState<'front' | 'back' | null>(null);
   const [loadingSide, setLoadingSide] = useState<'front' | 'back' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -229,42 +235,6 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
     else onChangeBack(updated);
   };
 
-  const applyAutoColorToSide = async (
-    sideObj: IdCardSide,
-    forceEnable?: boolean
-  ): Promise<IdCardSide> => {
-    const nextAuto = forceEnable !== undefined ? forceEnable : !sideObj.transform.autoColor;
-    const nextTransform: ImageTransform = {
-      ...sideObj.transform,
-      autoColor: nextAuto,
-    };
-    const nextPreview = await renderTransformedImage(
-      sideObj.sourceDataUrl,
-      nextTransform,
-      1600
-    );
-    return {
-      ...sideObj,
-      transform: nextTransform,
-      croppedPreviewUrl: nextPreview,
-    };
-  };
-
-  const handleToggleAutoColor = async (sideObj: IdCardSide) => {
-    const updated = await applyAutoColorToSide(sideObj);
-    if (sideObj.id === 'front') onChangeFront(updated);
-    else onChangeBack(updated);
-  };
-
-  const handleAutoColorAll = async () => {
-    const bothEnabled =
-      (!front || Boolean(front.transform.autoColor)) &&
-      (!back || Boolean(back.transform.autoColor));
-    const targetVal = !bothEnabled;
-    if (front) onChangeFront(await applyAutoColorToSide(front, targetVal));
-    if (back) onChangeBack(await applyAutoColorToSide(back, targetVal));
-  };
-
   const renderSlot = (
     side: 'front' | 'back',
     data: IdCardSide | null,
@@ -353,23 +323,23 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setBalancingSide(side)}
+                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                  hasCustomColorBalance(data.transform)
+                    ? 'border-amber-600 bg-amber-400 text-slate-950 ring-2 ring-amber-300/70'
+                    : 'border-amber-400 bg-amber-400 text-slate-950 hover:bg-amber-500'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>{isTa ? 'கலர் பேலன்ஸ்' : 'Color Balance'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleAutoTrim(data)}
                 className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
               >
                 <Sparkles className="h-3.5 w-3.5 text-blue-700" />
                 <span>{t.autoTrimBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleToggleAutoColor(data)}
-                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  data.transform.autoColor
-                    ? 'border-blue-700 bg-blue-700 text-white'
-                    : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
-                }`}
-              >
-                <Wand2 className="h-3.5 w-3.5" />
-                <span>{t.autoColorFixBtn}</span>
               </button>
               <button
                 type="button"
@@ -405,6 +375,8 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
   };
 
   const activeEditData = editingSide === 'front' ? front : editingSide === 'back' ? back : null;
+  const activeBalanceData =
+    balancingSide === 'front' ? front : balancingSide === 'back' ? back : null;
 
   return (
     <div className="space-y-5">
@@ -425,21 +397,6 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
               <span>
                 {t.moveToPhotosBtn} ({front && back ? 2 : 1})
               </span>
-            </button>
-          )}
-          {(front || back) && (
-            <button
-              type="button"
-              onClick={handleAutoColorAll}
-              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                (!front || front.transform.autoColor) &&
-                (!back || back.transform.autoColor)
-                  ? 'border-blue-700 bg-blue-700 text-white'
-                  : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
-              }`}
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              <span>{t.autoColorFixAllBtn}</span>
             </button>
           )}
           <button
@@ -635,6 +592,28 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
             if (editingSide === 'front') onChangeFront(updated);
             else onChangeBack(updated);
             setEditingSide(null);
+          }}
+        />
+      )}
+
+      {/* Dedicated Color Balance Modal (Large Live Preview + Bottom Sliders) */}
+      {balancingSide && activeBalanceData && (
+        <ColorBalanceModal
+          title={balancingSide === 'front' ? t.frontSide : t.backSide}
+          sourceDataUrl={activeBalanceData.sourceDataUrl}
+          initialTransform={activeBalanceData.transform}
+          lang={lang}
+          t={t}
+          onClose={() => setBalancingSide(null)}
+          onApply={(nextTransform, nextCroppedUrl) => {
+            const updated: IdCardSide = {
+              ...activeBalanceData,
+              transform: nextTransform,
+              croppedPreviewUrl: nextCroppedUrl,
+            };
+            if (balancingSide === 'front') onChangeFront(updated);
+            else onChangeBack(updated);
+            setBalancingSide(null);
           }}
         />
       )}

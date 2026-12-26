@@ -37,7 +37,8 @@ export function normalizeWhatsappNumber(rawPhone?: string): string {
 export function buildCustomerSendUrl(
   deskCode: string,
   shopName?: string,
-  whatsappPhone?: string
+  whatsappPhone?: string,
+  perFileOptions?: boolean
 ): string {
   if (typeof window === 'undefined') return '';
   const url = new URL(window.location.origin + '/');
@@ -49,6 +50,9 @@ export function buildCustomerSendUrl(
   if (cleanWa) {
     url.searchParams.set('wa', cleanWa);
   }
+  if (perFileOptions) {
+    url.searchParams.set('opts', '1');
+  }
   return url.toString();
 }
 
@@ -56,6 +60,7 @@ export function getCustomerSendParamsFromUrl(): {
   deskCode: string;
   shopName: string;
   whatsappPhone: string;
+  perFileOptionsHint?: boolean;
 } | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
@@ -63,7 +68,13 @@ export function getCustomerSendParamsFromUrl(): {
   if (!/^DK-[A-F0-9]{16}$/.test(rawCode)) return null;
   const shopName = (params.get('s') || '').trim().slice(0, 60);
   const whatsappPhone = normalizeWhatsappNumber(params.get('wa') || '');
-  return { deskCode: rawCode, shopName, whatsappPhone };
+  const optsParam = params.get('opts');
+  return {
+    deskCode: rawCode,
+    shopName,
+    whatsappPhone,
+    ...(optsParam === '1' ? { perFileOptionsHint: true } : {}),
+  };
 }
 
 export function buildWhatsappShareUrl(params: {
@@ -144,7 +155,12 @@ export function isImageLiveFile(f: { name: string; mimeType: string }): boolean 
 }
 
 export function isPdfLiveFile(f: { name: string; mimeType: string }): boolean {
-  return f.mimeType === 'application/pdf' || /\.pdf$/i.test(f.name);
+  const mime = (f.mimeType || '').toLowerCase();
+  return (
+    mime === 'application/pdf' ||
+    mime === 'application/x-pdf' ||
+    /\.pdf$/i.test(f.name.trim())
+  );
 }
 
 export function isExcelLiveFile(f: { name: string; mimeType: string }): boolean {
@@ -325,12 +341,59 @@ function packBinaryTransferFrame(
   return new Blob(parts, { type: 'application/octet-stream' });
 }
 
+export interface CustomerFilePrintOptions {
+  printColor: 'color' | 'bw';
+  copies: number;
+  printSides?: 'single' | 'double';
+}
+
+export async function fetchCustomerQrSettings(
+  deskCode: string
+): Promise<{ perFileOptions: boolean } | null> {
+  try {
+    const res = await fetchWithTimeout(
+      `/api/transfer/${encodeURIComponent(deskCode.toUpperCase())}/settings`,
+      { cache: 'no-store' },
+      5_000
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { perFileOptions?: unknown };
+    return { perFileOptions: Boolean(data.perFileOptions) };
+  } catch {
+    return null;
+  }
+}
+
+export async function pushDeskQrSettings(
+  deskCode: string,
+  deskSecret: string,
+  perFileOptions: boolean
+): Promise<void> {
+  try {
+    await fetchWithTimeout(
+      `/api/desk/${encodeURIComponent(deskCode.toUpperCase())}/qr-settings`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${deskSecret}`,
+        },
+        body: JSON.stringify({ perFileOptions: Boolean(perFileOptions) }),
+      },
+      6_000
+    );
+  } catch {
+    // Non-fatal; will retry on next reconnect or save
+  }
+}
+
 export async function sendFilesToShopDesk(params: {
   deskCode: string;
   customerName: string;
   printColor: 'color' | 'bw';
   copies: number;
   files: File[];
+  fileOptions?: CustomerFilePrintOptions[];
   onStageChange?: (stage: 'preparing' | 'uploading') => void;
   onProgress?: (percent: number) => void;
 }): Promise<{ jobId: string; deskOnline: boolean }> {
@@ -372,12 +435,22 @@ export async function sendFilesToShopDesk(params: {
       customerName: params.customerName.trim().slice(0, 60),
       printColor: params.printColor,
       copies: Math.max(1, Math.min(99, Math.round(params.copies || 1))),
-      files: prepared.map((f) => ({
-        name: f.name,
-        mimeType: f.mimeType,
-        size: f.size,
-        ...(f.pageCount ? { pageCount: f.pageCount } : {}),
-      })),
+      files: prepared.map((f, idx) => {
+        const opt = params.fileOptions?.[idx];
+        return {
+          name: f.name,
+          mimeType: f.mimeType,
+          size: f.size,
+          ...(f.pageCount ? { pageCount: f.pageCount } : {}),
+          ...(opt
+            ? {
+                printColor: opt.printColor,
+                copies: Math.max(1, Math.min(99, Math.round(opt.copies || 1))),
+                ...(opt.printSides ? { printSides: opt.printSides } : {}),
+              }
+            : {}),
+        };
+      }),
     },
     prepared.map((f) => f.bytes)
   );
@@ -713,11 +786,7 @@ export function classifyLiveFiles<T extends { name: string; mimeType: string }>(
     } else if (isWordLiveFile(f)) {
       wordFiles.push(f);
     } else if (isPdfLiveFile(f)) {
-      if (ID_FILENAME_REGEX.test(f.name) && idCardFiles.length < 2) {
-        idCardFiles.push(f);
-      } else {
-        pdfFiles.push(f);
-      }
+      pdfFiles.push(f);
     } else if (isImageLiveFile(f)) {
       if (ID_FILENAME_REGEX.test(f.name)) {
         idCardFiles.push(f);
@@ -785,7 +854,7 @@ export async function liveFileToIdCardSide(
   const transform: ImageTransform = {
     ...DEFAULT_TRANSFORM,
     crop: autoCrop,
-    filter: bwTone ? 'xerox-bw' : 'original',
+    filter: 'original',
   };
   const croppedPreviewUrl = await renderTransformedImage(sourceDataUrl, transform, 1600);
 
@@ -840,7 +909,7 @@ export async function liveFilesToPhotoItems(
       const rendered = await renderPdfPageAsImage(bytes, 1, 1400);
       const transform: ImageTransform = {
         ...DEFAULT_TRANSFORM,
-        filter: bwTone ? 'xerox-bw' : 'original',
+        filter: 'original',
       };
       const preview = await renderTransformedImage(rendered.dataUrl, transform, 1400);
       out.push({
@@ -860,7 +929,7 @@ export async function liveFilesToPhotoItems(
       const transform: ImageTransform = {
         ...DEFAULT_TRANSFORM,
         crop: autoCrop,
-        filter: bwTone ? 'xerox-bw' : 'original',
+        filter: 'original',
       };
       const preview = await renderTransformedImage(dataUrl, transform, 1400);
       out.push({

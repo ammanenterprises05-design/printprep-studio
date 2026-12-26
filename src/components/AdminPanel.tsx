@@ -1,17 +1,24 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Copy,
   IndianRupee,
+  Link2,
   MapPin,
+  Pencil,
   Phone,
+  Plus,
   RefreshCw,
   Search,
   Settings,
   Store,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import type {
   AppConfig,
+  DistributorInvite,
   PlanName,
   PrintEarningEntry,
   ShopAccount,
@@ -20,6 +27,7 @@ import type {
 } from '../types/print';
 import {
   adminApproveRequest,
+  adminListDistributors,
   adminListEarningsByMonth,
   adminListRequests,
   adminListShopRates,
@@ -27,6 +35,8 @@ import {
   adminRejectRequest,
   adminResetShopSessions,
   adminSaveAppConfig,
+  adminSaveDistributor,
+  adminSetDistributorStatus,
   adminUpdateShopMaxDevices,
   adminUpdateShopSubscription,
   DEFAULT_SHOP_RATES,
@@ -39,6 +49,7 @@ import {
   BLUEPRINT_LIMITS,
   clampInt,
   isValidUpiId,
+  normalizeDistributorCode,
 } from '../utils/validation';
 
 interface AdminPanelProps {
@@ -57,11 +68,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBackToStudio,
 }) => {
   const [tab, setTab] = useState<
-    'requests' | 'shops' | 'earnings' | 'settings'
+    'requests' | 'shops' | 'distributors' | 'earnings' | 'settings'
   >('requests');
   const [loading, setLoading] = useState(true);
   const [shops, setShops] = useState<ShopAccount[]>([]);
   const [requests, setRequests] = useState<SubscriptionRequest[]>([]);
+  const [distributors, setDistributors] = useState<DistributorInvite[]>([]);
   const [shopRatesList, setShopRatesList] = useState<ShopPrintRates[]>([]);
   const [earnings, setEarnings] = useState<PrintEarningEntry[]>([]);
   const [earningsMonth, setEarningsMonth] = useState<string>(() =>
@@ -74,27 +86,63 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [shopSearch, setShopSearch] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  // Distributor form state
+  const [editingDist, setEditingDist] = useState<DistributorInvite | null>(null);
+  const [distName, setDistName] = useState('');
+  const [distEmail, setDistEmail] = useState('');
+  const [distPhone, setDistPhone] = useState('');
+  const [distCode, setDistCode] = useState('');
+  const [distCommissionPct, setDistCommissionPct] = useState(20);
+  const [distWholesaleMonthly, setDistWholesaleMonthly] = useState(
+    initialConfig.monthlyPriceInr || 199
+  );
+  const [distWholesaleQuarterly, setDistWholesaleQuarterly] = useState(
+    initialConfig.quarterlyPriceInr || 499
+  );
+  const [distSaving, setDistSaving] = useState(false);
+  const [distError, setDistError] = useState<string | null>(null);
+  const [distCopiedCode, setDistCopiedCode] = useState<string | null>(null);
+
+  const coreLoadedRef = React.useRef(false);
+
+  const loadEarningsOnly = useCallback(async (monthKey: string) => {
+    try {
+      const earn = await adminListEarningsByMonth(monthKey);
+      setEarnings(earn);
+    } catch {
+      // Preserve previous earnings on transient error
+    }
+  }, []);
+
   const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, r, rates, earn] = await Promise.all([
+      const [s, r, dists, rates, earn] = await Promise.all([
         adminListShops(),
         adminListRequests(),
+        adminListDistributors(),
         adminListShopRates(),
         adminListEarningsByMonth(earningsMonth),
       ]);
       setShops(s);
       setRequests(r);
+      setDistributors(dists);
       setShopRatesList(rates);
       setEarnings(earn);
+      coreLoadedRef.current = true;
     } finally {
       setLoading(false);
     }
   }, [earningsMonth]);
 
   useEffect(() => {
-    void loadAllData();
-  }, [loadAllData]);
+    if (!coreLoadedRef.current) {
+      void loadAllData();
+    } else {
+      void loadEarningsOnly(earningsMonth);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [earningsMonth]);
 
   const now = Date.now();
   const todayKey = getLocalDayKey();
@@ -111,6 +159,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     .filter((e) => e.dayKey === todayKey)
     .reduce((sum, e) => sum + e.amountInr, 0);
   const totalMonthRevenue = earnings.reduce((sum, e) => sum + e.amountInr, 0);
+
+  const shopStatsByUid = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        todayInr: number;
+        todayCount: number;
+        monthInr: number;
+        monthCount: number;
+        lastUsedMs: number;
+        lastUsedDayKey: string;
+      }
+    >();
+    for (const e of earnings) {
+      const prev = map.get(e.shopUid) ?? {
+        todayInr: 0,
+        todayCount: 0,
+        monthInr: 0,
+        monthCount: 0,
+        lastUsedMs: 0,
+        lastUsedDayKey: '',
+      };
+      prev.monthInr += e.amountInr;
+      prev.monthCount += 1;
+      if (e.dayKey === todayKey) {
+        prev.todayInr += e.amountInr;
+        prev.todayCount += 1;
+      }
+      if (e.createdAtMs >= prev.lastUsedMs) {
+        prev.lastUsedMs = e.createdAtMs;
+        prev.lastUsedDayKey = e.dayKey;
+      }
+      map.set(e.shopUid, prev);
+    }
+    return map;
+  }, [earnings, todayKey]);
 
   const handleApproveReq = async (
     req: SubscriptionRequest,
@@ -191,6 +275,118 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setStatusMessage(t.adminConfigSaved);
   };
 
+  const resetDistForm = () => {
+    setEditingDist(null);
+    setDistName('');
+    setDistEmail('');
+    setDistPhone('');
+    setDistCode('');
+    setDistCommissionPct(20);
+    setDistWholesaleMonthly(config.monthlyPriceInr || 199);
+    setDistWholesaleQuarterly(config.quarterlyPriceInr || 499);
+    setDistError(null);
+  };
+
+  const handleEditDist = (d: DistributorInvite) => {
+    setEditingDist(d);
+    setDistName(d.name);
+    setDistEmail(d.email);
+    setDistPhone(d.phone);
+    setDistCode(d.code);
+    setDistCommissionPct(d.commissionPct);
+    setDistWholesaleMonthly(d.wholesaleMonthlyInr);
+    setDistWholesaleQuarterly(d.wholesaleQuarterlyInr);
+    setDistError(null);
+  };
+
+  const handleSaveDist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDistError(null);
+    setDistSaving(true);
+    try {
+      await adminSaveDistributor({
+        email: distEmail,
+        name: distName,
+        phone: distPhone,
+        code: editingDist ? editingDist.code : distCode,
+        commissionPct: distCommissionPct,
+        wholesaleMonthlyInr: distWholesaleMonthly,
+        wholesaleQuarterlyInr: distWholesaleQuarterly,
+        status: editingDist?.status ?? 'active',
+        existing: editingDist,
+      });
+      resetDistForm();
+      await loadAllData();
+      setStatusMessage('Distributor saved successfully.');
+    } catch (err) {
+      setDistError(err instanceof Error ? err.message : 'Unable to save distributor.');
+    } finally {
+      setDistSaving(false);
+    }
+  };
+
+  const handleToggleDistStatus = async (d: DistributorInvite) => {
+    const next = d.status === 'active' ? 'suspended' : 'active';
+    await adminSetDistributorStatus(d, next);
+    await loadAllData();
+  };
+
+  const handleCopyDistLink = async (code: string) => {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : '';
+    const link = `${origin}/?ref=${code}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setDistCopiedCode(code);
+      setTimeout(() => setDistCopiedCode((prev) => (prev === code ? null : prev)), 2000);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  const distShopStats = useMemo(() => {
+    const map = new Map<
+      string,
+      { total: number; active: number; trial: number; expired: number; pendingReqs: number }
+    >();
+    const ts = Date.now();
+    for (const s of shops) {
+      const code = normalizeDistributorCode(s.distributorCode || '');
+      if (!code) continue;
+      const cur = map.get(code) ?? {
+        total: 0,
+        active: 0,
+        trial: 0,
+        expired: 0,
+        pendingReqs: 0,
+      };
+      cur.total += 1;
+      const trialEnd = s.createdAtMs + TRIAL_DURATION_DAYS * DAY_MS;
+      if (s.status === 'active' && s.subscriptionExpiresAtMs > ts) {
+        cur.active += 1;
+      } else if (s.status === 'trial' && ts < trialEnd) {
+        cur.trial += 1;
+      } else {
+        cur.expired += 1;
+      }
+      map.set(code, cur);
+    }
+    for (const r of requests) {
+      const code = normalizeDistributorCode(r.distributorCode || '');
+      if (!code || r.status !== 'pending') continue;
+      const cur = map.get(code) ?? {
+        total: 0,
+        active: 0,
+        trial: 0,
+        expired: 0,
+        pendingReqs: 0,
+      };
+      cur.pendingReqs += 1;
+      map.set(code, cur);
+    }
+    return map;
+  }, [shops, requests]);
+
   const filteredShops = shops.filter((s) => {
     const q = shopSearch.trim().toLowerCase();
     if (!q) return true;
@@ -199,7 +395,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       s.shopName.toLowerCase().includes(q) ||
       s.email.toLowerCase().includes(q) ||
       s.phone.toLowerCase().includes(q) ||
-      s.address.toLowerCase().includes(q)
+      s.address.toLowerCase().includes(q) ||
+      (s.distributorCode || '').toLowerCase().includes(q)
     );
   });
 
@@ -268,6 +465,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             [
               ['requests', `${t.adminTabRequests} (${pendingCount})`, Store],
               ['shops', `${t.adminTabShops} (${shops.length})`, Store],
+              ['distributors', `Distributors (${distributors.length})`, Users],
               ['earnings', t.adminTabEarnings, IndianRupee],
               ['settings', t.adminTabSettings, Settings],
             ] as const
@@ -313,6 +511,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <span className="font-normal text-slate-500">
                           · {r.shopEmail}
                         </span>
+                        {r.distributorCode && (
+                          <span className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                            DIST: {r.distributorCode}
+                            {r.submittedByRole === 'distributor' ? ' · Partner Req' : ''}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
                         {r.phone && (
@@ -387,20 +591,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {/* TAB 2: Registered Shops */}
           {tab === 'shops' && (
             <div className="space-y-4">
-              <div className="relative max-w-sm">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={shopSearch}
-                  onChange={(e) => setShopSearch(e.target.value)}
-                  placeholder="Search shop name, email, or phone..."
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-3 pl-8 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={shopSearch}
+                    onChange={(e) => setShopSearch(e.target.value)}
+                    placeholder="Search shop name, email, or phone..."
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-3 pl-8 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Earnings Month:
+                  </span>
+                  <input
+                    type="month"
+                    value={earningsMonth}
+                    onChange={(e) =>
+                      setEarningsMonth(e.target.value || getLocalMonthKey())
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-tabular text-xs font-semibold text-slate-800 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="space-y-2.5">
                 {filteredShops.map((s) => {
                   const trialEnd = s.createdAtMs + TRIAL_DURATION_DAYS * DAY_MS;
+                  const stat = shopStatsByUid.get(s.uid);
+                  const todayInr = stat?.todayInr ?? 0;
+                  const todayCount = stat?.todayCount ?? 0;
+                  const monthInr = stat?.monthInr ?? 0;
+                  const monthCount = stat?.monthCount ?? 0;
+                  const usedToday = todayCount > 0;
+                  const usedThisMonth = monthCount > 0;
                   return (
                     <div
                       key={s.uid}
@@ -411,6 +637,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <span>{s.shopName || 'Unnamed Shop'}</span>
                           <span className="font-normal text-slate-500">
                             · {s.email}
+                          </span>
+                          {s.distributorCode && (
+                            <span className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                              DIST: {s.distributorCode}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              usedToday
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : usedThisMonth
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {usedToday
+                              ? 'Active Today'
+                              : usedThisMonth
+                              ? `Last: ${stat?.lastUsedDayKey}`
+                              : 'Inactive'}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-700">
@@ -426,6 +672,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <MapPin className="h-3 w-3 shrink-0 text-slate-400" />
                             {s.address || '—'}
                           </span>
+                        </div>
+                        {/* Inline Live Usage & Earnings Strip */}
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-emerald-800">
+                            <IndianRupee className="h-3 w-3" />
+                            Today: ₹{todayInr.toLocaleString('en-IN')} ({todayCount})
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-blue-800">
+                            {earningsMonth}: ₹{monthInr.toLocaleString('en-IN')} ({monthCount})
+                          </span>
+                          {usedThisMonth && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedEarningsShopUid(s.uid);
+                                setTab('earnings');
+                              }}
+                              className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300"
+                            >
+                              View Bills →
+                            </button>
+                          )}
                         </div>
                         <div className="font-mono-tabular text-[11px] text-slate-500">
                           Status: <strong className="uppercase text-slate-700">{s.status}</strong> · Plan:{' '}
@@ -520,6 +788,287 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* TAB 2B: Distributors / Resellers */}
+          {tab === 'distributors' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={handleSaveDist}
+                className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-900">
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>
+                      {editingDist
+                        ? `Edit Distributor (${editingDist.code})`
+                        : 'Add New Distributor / Reseller'}
+                    </span>
+                  </h3>
+                  {editingDist && (
+                    <button
+                      type="button"
+                      onClick={resetDistForm}
+                      className="text-xs font-semibold text-slate-600 hover:underline"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                {distError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+                    {distError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Partner Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={distName}
+                      maxLength={BLUEPRINT_LIMITS.ownerNameMax}
+                      onChange={(e) => setDistName(e.target.value)}
+                      placeholder="e.g. Karthik Agencies"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Google Email *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      disabled={Boolean(editingDist)}
+                      value={distEmail}
+                      maxLength={BLUEPRINT_LIMITS.emailMax}
+                      onChange={(e) => setDistEmail(e.target.value)}
+                      placeholder="partner@gmail.com"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Phone / WhatsApp
+                    </label>
+                    <input
+                      type="tel"
+                      value={distPhone}
+                      maxLength={BLUEPRINT_LIMITS.phoneMax}
+                      onChange={(e) => setDistPhone(e.target.value)}
+                      placeholder="+91 98XXXXXXXX"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-tabular text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Unique Code *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={Boolean(editingDist)}
+                      value={distCode}
+                      maxLength={BLUEPRINT_LIMITS.distributorCodeMax}
+                      onChange={(e) =>
+                        setDistCode(normalizeDistributorCode(e.target.value))
+                      }
+                      placeholder="DIST01"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-bold uppercase text-indigo-800 disabled:bg-slate-100 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-4 items-end">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Commission (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={BLUEPRINT_LIMITS.commissionPctMax}
+                      value={distCommissionPct}
+                      onChange={(e) =>
+                        setDistCommissionPct(
+                          clampInt(e.target.value, 0, BLUEPRINT_LIMITS.commissionPctMax, 20)
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-tabular text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Wholesale Monthly (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={BLUEPRINT_LIMITS.priceMaxMonthly}
+                      value={distWholesaleMonthly}
+                      onChange={(e) =>
+                        setDistWholesaleMonthly(
+                          clampInt(e.target.value, 0, BLUEPRINT_LIMITS.priceMaxMonthly, 0)
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-tabular text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Wholesale Quarterly (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={BLUEPRINT_LIMITS.priceMaxQuarterly}
+                      value={distWholesaleQuarterly}
+                      onChange={(e) =>
+                        setDistWholesaleQuarterly(
+                          clampInt(e.target.value, 0, BLUEPRINT_LIMITS.priceMaxQuarterly, 0)
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-tabular text-xs text-slate-900"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={distSaving}
+                    className="rounded-lg bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-60"
+                  >
+                    {distSaving
+                      ? 'Saving...'
+                      : editingDist
+                      ? 'Update Distributor'
+                      : 'Create Distributor'}
+                  </button>
+                </div>
+              </form>
+
+              {distributors.length === 0 ? (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 py-8 text-center text-xs text-slate-500">
+                  No distributors added yet. Add a partner Gmail above to issue their referral link & dashboard.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {distributors.map((d) => {
+                    const stats = distShopStats.get(d.code) ?? {
+                      total: 0,
+                      active: 0,
+                      trial: 0,
+                      expired: 0,
+                      pendingReqs: 0,
+                    };
+                    const refLink = `${
+                      typeof window !== 'undefined' ? window.location.origin : ''
+                    }/?ref=${d.code}`;
+                    return (
+                      <div
+                        key={d.inviteId}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4"
+                      >
+                        <div className="min-w-[260px] flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+                            <span>{d.name}</span>
+                            <span className="rounded-md bg-indigo-100 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800">
+                              {d.code}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                d.status === 'active'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-red-100 text-red-800'
+                              }`}
+                            >
+                              {d.status}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500">
+                              {d.claimedUid ? '· Logged in' : '· Waiting for first login'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                            <span>{d.email}</span>
+                            {d.phone && (
+                              <span className="font-mono-tabular">{d.phone}</span>
+                            )}
+                            <span>
+                              Commission: <strong>{d.commissionPct}%</strong>
+                            </span>
+                            <span>
+                              Wholesale: <strong>₹{d.wholesaleMonthlyInr}/mo</strong> ·{' '}
+                              <strong>₹{d.wholesaleQuarterlyInr}/qtr</strong>
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                            <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono-tabular font-semibold text-slate-800">
+                              Shops: {stats.total}
+                            </span>
+                            <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono-tabular font-semibold text-emerald-800">
+                              Active: {stats.active}
+                            </span>
+                            <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono-tabular font-semibold text-amber-800">
+                              Trial: {stats.trial}
+                            </span>
+                            <span className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono-tabular font-semibold text-rose-800">
+                              Expired: {stats.expired}
+                            </span>
+                            {stats.pendingReqs > 0 && (
+                              <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono-tabular font-bold text-blue-800">
+                                Pending Reqs: {stats.pendingReqs}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] text-indigo-700">
+                            <Link2 className="h-3 w-3 shrink-0" />
+                            <span className="truncate font-mono">{refLink}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyDistLink(d.code)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-50"
+                          >
+                            {distCopiedCode === d.code ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            <span>{distCopiedCode === d.code ? 'Copied' : 'Copy Link'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditDist(d)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleDistStatus(d)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                              d.status === 'active'
+                                ? 'border-red-200 bg-white text-red-700 hover:bg-red-50'
+                                : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {d.status === 'active' ? 'Suspend' : 'Activate'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

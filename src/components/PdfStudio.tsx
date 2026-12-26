@@ -1,12 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { lazy, Suspense, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   ExternalLink,
   FilePlus2,
   FileText,
+  Printer,
   RotateCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -15,13 +17,21 @@ import type {
   FilterPreset,
   Lang,
   PdfDocumentItem,
+  PdfPageCleanOptions,
   PdfPageThumb,
   PdfPagesPerSheet,
   PdfSettings,
 } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { createSamplePdfBytes } from '../utils/imageProcessing';
+import { DEFAULT_SCAN_CLEAN } from '../utils/pdfScanClean';
 import { loadPdfWithSignatureInfo } from '../utils/pdfTools';
+
+const PdfPageCleanModal = lazy(() =>
+  import('./PdfPageCleanModal').then((m) => ({
+    default: m.PdfPageCleanModal,
+  }))
+);
 
 interface PdfStudioProps {
   docs: PdfDocumentItem[];
@@ -35,6 +45,8 @@ interface PdfStudioProps {
   onImportWordFiles?: (files: File[]) => Promise<void>;
   onRequestPasswordUnlock?: (fileName: string, bytes: Uint8Array) => void;
   onOpenPdfInAdobe?: (doc: PdfDocumentItem) => void;
+  onPrintSingleDoc?: (doc: PdfDocumentItem) => void;
+  onChangeDocSides?: (docId: string, sides: 'single' | 'double') => void;
   onClear: () => void;
 }
 
@@ -72,6 +84,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   onImportWordFiles,
   onRequestPasswordUnlock,
   onOpenPdfInAdobe,
+  onPrintSingleDoc,
+  onChangeDocSides,
   onClear,
 }) => {
   const isTa = lang === 'ta';
@@ -79,6 +93,51 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [rangeTexts, setRangeTexts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [cleanTarget, setCleanTarget] = useState<{
+    docId: string;
+    pageNumber: number;
+  } | null>(null);
+
+  const customCleanedPageCount = docs.reduce(
+    (sum, d) => sum + d.pages.filter((p) => Boolean(p.clean)).length,
+    0
+  );
+
+  const handleApplySingleClean = (
+    docId: string,
+    pageNumber: number,
+    opts: PdfPageCleanOptions | undefined
+  ) => {
+    const targetDoc = docs.find((d) => d.id === docId);
+    if (!targetDoc) return;
+    const nextPages = targetDoc.pages.map((p) =>
+      p.pageNumber === pageNumber ? { ...p, clean: opts } : p
+    );
+    onUpdateDocPages(docId, nextPages);
+  };
+
+  const handleApplyAllClean = (opts: PdfPageCleanOptions | undefined) => {
+    // Clear per-page overrides so the new global choice applies uniformly across all pages
+    for (const d of docs) {
+      if (d.pages.some((p) => p.clean)) {
+        onUpdateDocPages(
+          d.id,
+          d.pages.map((p) => ({ ...p, clean: undefined }))
+        );
+      }
+    }
+    onChangeSettings({ ...settings, scanClean: opts });
+  };
+
+  const openCleanForFirstSelected = () => {
+    for (const d of docs) {
+      const first = d.pages.find((p) => p.selected) ?? d.pages[0];
+      if (first) {
+        setCleanTarget({ docId: d.id, pageNumber: first.pageNumber });
+        return;
+      }
+    }
+  };
 
   const formatPdfErr = (err: unknown, fileName?: string) => {
     const code = err instanceof Error ? err.message : '';
@@ -378,7 +437,68 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                         · {selectedCount}/{doc.pages.length} {t.selectedPagesCount}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {doc.printColor && (
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${
+                            doc.printColor === 'color'
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                              : 'bg-slate-900 text-white'
+                          }`}
+                        >
+                          {doc.printColor === 'color' ? (isTa ? 'கலர்' : 'Color') : 'B&W'}
+                        </span>
+                      )}
+                      {typeof doc.copies === 'number' && doc.copies > 1 && (
+                        <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-blue-800 whitespace-nowrap">
+                          {doc.copies}x {t.copiesShort}
+                        </span>
+                      )}
+                      {onChangeDocSides && (
+                        <div
+                          className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-bold"
+                          role="group"
+                          aria-label={isTa ? 'பிரிண்ட் பக்க முறை' : 'Print sides'}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onChangeDocSides(doc.id, 'single')}
+                            className={`rounded-md px-2 py-0.5 transition-colors whitespace-nowrap ${
+                              (doc.printSides ?? 'single') === 'single'
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            {isTa ? '1-Side' : '1-Side'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeDocSides(doc.id, 'double')}
+                            className={`rounded-md px-2 py-0.5 transition-colors whitespace-nowrap ${
+                              doc.printSides === 'double'
+                                ? 'bg-indigo-700 text-white shadow-2xs'
+                                : 'text-slate-500 hover:text-indigo-700'
+                            }`}
+                          >
+                            {isTa ? '2-Side' : '2-Side'}
+                          </button>
+                        </div>
+                      )}
+                      {onPrintSingleDoc && docs.length >= 2 && selectedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onPrintSingleDoc(doc)}
+                          className="flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1 text-xs font-bold text-white shadow-2xs hover:bg-blue-800 whitespace-nowrap"
+                          title={
+                            isTa
+                              ? 'இந்த PDF-ஐ மட்டும் தனியாகப் பிரிண்ட் செய்யவும்'
+                              : 'Print only this PDF separately'
+                          }
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          <span>{isTa ? 'பிரிண்ட்' : 'Print'}</span>
+                        </button>
+                      )}
                       {onOpenPdfInAdobe && !doc.hasDigitalSignature && (
                         <button
                           type="button"
@@ -503,9 +623,39 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                           >
                             <RotateCw className="h-3 w-3" />
                           </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCleanTarget({
+                                docId: doc.id,
+                                pageNumber: pg.pageNumber,
+                              });
+                            }}
+                            title={
+                              isTa
+                                ? 'இந்தப் பக்கத்தைத் தெளிவாக்கு (Scan Clean)'
+                                : 'Clean this scanned page'
+                            }
+                            className={`absolute right-1.5 bottom-1.5 flex h-6 w-6 items-center justify-center rounded border shadow-2xs transition-colors ${
+                              pg.clean
+                                ? 'border-teal-700 bg-teal-700 text-white'
+                                : settings.scanClean
+                                ? 'border-teal-300 bg-teal-50 text-teal-800'
+                                : 'border-slate-200 bg-white/95 text-slate-600 hover:border-teal-400 hover:text-teal-700'
+                            }`}
+                          >
+                            <Sparkles className="h-3 w-3" />
+                          </button>
                         </div>
-                        <div className="mt-1 text-center font-mono-tabular text-[11px] font-medium text-slate-700">
-                          #{pg.pageNumber}
+                        <div className="mt-1 flex items-center justify-center gap-1 font-mono-tabular text-[11px] font-medium text-slate-700">
+                          <span>#{pg.pageNumber}</span>
+                          {pg.clean && (
+                            <span
+                              className="h-1.5 w-1.5 rounded-full bg-teal-600"
+                              title={isTa ? 'தெளிவாக்கப்பட்டது' : 'Cleaned'}
+                            />
+                          )}
                         </div>
                       </div>
                     ))}
@@ -550,11 +700,10 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                   {t.printToneLabel}
                 </label>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       ['original', t.toneOriginal, 'btn-3d-sky', 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100/80'],
-                      ['auto-color', t.toneAutoColor, 'btn-3d-amber', 'border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80'],
                       ['xerox-bw', t.toneBw, 'btn-3d-dark', 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'],
                       ['enhanced', t.toneEnhanced, 'btn-3d-violet', 'border-indigo-200 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80'],
                     ] as [FilterPreset, string, string, string][]
@@ -563,15 +712,78 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       key={val}
                       type="button"
                       onClick={() =>
-                        onChangeSettings({ ...settings, filter: val })
+                        onChangeSettings({
+                          ...settings,
+                          filter: val,
+                          scanClean: undefined,
+                        })
                       }
                       className={`btn-3d rounded-xl px-2 py-2 text-xs font-bold truncate ${
-                        settings.filter === val ? active3d : idleStyle
+                        !settings.scanClean && settings.filter === val
+                          ? active3d
+                          : idleStyle
                       }`}
                     >
                       {lbl}
                     </button>
                   ))}
+                </div>
+
+                {/* Scanned PDF Magic White (All Pages OR Single Page) */}
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="h-4 w-4 shrink-0 text-teal-700" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-teal-950 truncate">
+                        {isTa
+                          ? 'ஸ்கேன் PDF தெளிவு (Magic White)'
+                          : 'Scan Clean (Magic White)'}
+                      </div>
+                      <div className="text-[10px] text-teal-800">
+                        {settings.scanClean
+                          ? isTa
+                            ? 'அனைத்துப் பக்கங்களுக்கும் ON'
+                            : 'Active on all pages'
+                          : customCleanedPageCount > 0
+                          ? isTa
+                            ? `${customCleanedPageCount} பக்கம் மட்டும் மாற்றப்பட்டுள்ளது`
+                            : `${customCleanedPageCount} page(s) cleaned`
+                          : isTa
+                          ? 'மங்கிய/நிழல் ஸ்கேனுக்கு ஏற்றது'
+                          : 'Best for dull or shadowed scans'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleApplyAllClean(
+                          settings.scanClean ? undefined : { ...DEFAULT_SCAN_CLEAN }
+                        )
+                      }
+                      className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
+                        settings.scanClean
+                          ? 'bg-teal-700 text-white hover:bg-teal-800'
+                          : 'border border-teal-300 bg-white text-teal-800 hover:bg-teal-100'
+                      }`}
+                    >
+                      {settings.scanClean
+                        ? isTa
+                          ? 'All: ON'
+                          : 'All: ON'
+                        : isTa
+                        ? 'All-க்கு ON'
+                        : 'Apply All'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openCleanForFirstSelected}
+                      className="rounded-lg border border-teal-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-teal-800 hover:bg-teal-100"
+                    >
+                      {isTa ? 'அட்ஜஸ்ட்' : 'Adjust'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -615,6 +827,28 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           </div>
         </>
       )}
+
+      {cleanTarget &&
+        (() => {
+          const targetDoc = docs.find((d) => d.id === cleanTarget.docId);
+          const targetPage = targetDoc?.pages.find(
+            (p) => p.pageNumber === cleanTarget.pageNumber
+          );
+          if (!targetDoc || !targetPage) return null;
+          return (
+            <Suspense fallback={null}>
+              <PdfPageCleanModal
+                doc={targetDoc}
+                page={targetPage}
+                globalClean={settings.scanClean}
+                lang={lang}
+                onApplySingle={handleApplySingleClean}
+                onApplyAll={handleApplyAllClean}
+                onClose={() => setCleanTarget(null)}
+              />
+            </Suspense>
+          );
+        })()}
     </div>
   );
 };

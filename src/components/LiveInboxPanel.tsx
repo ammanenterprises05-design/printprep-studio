@@ -214,9 +214,38 @@ export const LiveInboxPanel: React.FC<LiveInboxPanelProps> = ({
                   </button>
                 </div>
 
-                <div className="truncate text-[11px] text-slate-500">
-                  {job.files.map((f) => f.name).join(', ')}
-                </div>
+                {job.files.some(
+                  (f) => f.printColor || f.copies || f.printSides
+                ) ? (
+                  <div className="space-y-1 rounded-lg border border-blue-200/70 bg-white/80 px-2.5 py-1.5">
+                    {job.files.map((f) => {
+                      const fColor = f.printColor ?? job.printColor;
+                      const fCopies = f.copies ?? job.copies;
+                      return (
+                        <div
+                          key={f.id}
+                          className="flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <span className="min-w-0 truncate font-medium text-slate-700">
+                            {f.name}
+                          </span>
+                          <span className="shrink-0 font-mono-tabular font-bold text-slate-900">
+                            {fColor === 'bw' ? 'B&W' : 'Color'} · {fCopies}x
+                            {f.printSides === 'double'
+                              ? ' · 2-Side'
+                              : f.printSides === 'single'
+                              ? ' · 1-Side'
+                              : ''}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="truncate text-[11px] text-slate-500">
+                    {job.files.map((f) => f.name).join(', ')}
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button

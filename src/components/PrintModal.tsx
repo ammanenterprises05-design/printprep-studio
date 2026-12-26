@@ -1,20 +1,41 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Download, IndianRupee, Printer, X } from 'lucide-react';
+import { Download, IndianRupee, Minus, Plus, Printer, X } from 'lucide-react';
 import type { Lang, PaperSize, PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
 import { prepareSheetsForPrint } from '../utils/pdfTools';
 import type { BillCalculationResult } from '../utils/pricing';
 import { BLUEPRINT_LIMITS, clampInt } from '../utils/validation';
 
+async function createBlankSheetMatching(
+  template: PreparedA4Sheet
+): Promise<PreparedA4Sheet> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = template.dataUrl;
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(16, img.naturalWidth || img.width || 1240);
+  canvas.height = Math.max(16, img.naturalHeight || img.height || 1754);
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  return {
+    ...template,
+    id: `${template.id}-blank-sep`,
+    label: 'Blank separator',
+    dataUrl: canvas.toDataURL('image/png'),
+  };
+}
+
 export interface PrintEarningSubmission {
   amountInr: number;
   colorMode: 'color' | 'bw';
   copies: number;
-}
-
-export interface DuplexPrintOption {
-  enabled: boolean;
-  reverseEven: boolean;
+  sidesOverride?: 'single' | 'double';
 }
 
 interface PrintModalProps {
@@ -23,14 +44,19 @@ interface PrintModalProps {
   lang?: Lang;
   clearLabel?: string;
   initialColorMode?: 'color' | 'bw';
+  initialSides?: 'single' | 'double';
+  showSidesToggle?: boolean;
   initialCopies?: number;
-  calculateBill?: (colorMode: 'color' | 'bw', copies: number) => BillCalculationResult;
+  calculateBill?: (
+    colorMode: 'color' | 'bw',
+    copies: number,
+    sidesOverride?: 'single' | 'double'
+  ) => BillCalculationResult;
   t: Translations;
   onExecutePrint: (
     processedSheets: PreparedA4Sheet[],
     autoClearAfterPrint: boolean,
-    earning?: PrintEarningSubmission,
-    duplex?: DuplexPrintOption
+    earning?: PrintEarningSubmission
   ) => void;
   onDownloadConfiguredPdf: (processedSheets: PreparedA4Sheet[]) => Promise<void>;
   onClose: () => void;
@@ -42,6 +68,8 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   lang = 'en',
   clearLabel,
   initialColorMode = 'bw',
+  initialSides,
+  showSidesToggle = false,
   initialCopies = 1,
   calculateBill,
   t,
@@ -50,37 +78,24 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   onClose,
 }) => {
   const isTa = lang === 'ta';
+  const requestedCopies = Math.max(1, Math.min(50, Math.round(initialCopies || 1)));
   const [colorMode, setColorMode] = useState<'color' | 'bw'>(initialColorMode);
+  const [sidesOverride, setSidesOverride] = useState<'single' | 'double' | undefined>(
+    showSidesToggle ? initialSides ?? 'single' : initialSides
+  );
+  const [printCopies, setPrintCopies] = useState<number>(requestedCopies);
   const [autoClearAfterPrint, setAutoClearAfterPrint] = useState<boolean>(true);
-  const [manualDuplex, setManualDuplex] = useState<boolean>(false);
-  const [reverseEven, setReverseEven] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<'print' | 'pdf' | null>(null);
   const [manualBillOverride, setManualBillOverride] = useState<number | null>(null);
 
-  const safeCopies = Math.max(1, initialCopies);
-  const canManualDuplex = sheets.length >= 2;
-  const isDuplexActive = manualDuplex && canManualDuplex;
   const allIndices = useMemo(() => sheets.map((_, i) => i), [sheets]);
-  const oddCount = Math.ceil(sheets.length / 2);
-  const evenCount = Math.floor(sheets.length / 2);
-  const oddListLabel = useMemo(() => {
-    const nums: number[] = [];
-    for (let i = 1; i <= sheets.length; i += 2) nums.push(i);
-    return nums.length > 6 ? `${nums.slice(0, 4).join(', ')}, … ${nums[nums.length - 1]}` : nums.join(', ');
-  }, [sheets.length]);
-  const evenListLabel = useMemo(() => {
-    const nums: string[] = [];
-    for (let i = 2; i <= sheets.length; i += 2) nums.push(String(i));
-    if (reverseEven) {
-      nums.reverse();
-      if (sheets.length % 2 === 1) nums.unshift(isTa ? 'வெற்று' : 'Blank');
-    }
-    return nums.length > 6 ? `${nums.slice(0, 4).join(', ')}, … ${nums[nums.length - 1]}` : nums.join(', ');
-  }, [sheets.length, reverseEven, isTa]);
 
   const autoBill = useMemo(
-    () => (calculateBill ? calculateBill(colorMode, safeCopies) : null),
-    [calculateBill, colorMode, safeCopies]
+    () =>
+      calculateBill
+        ? calculateBill(colorMode, printCopies, sidesOverride)
+        : null,
+    [calculateBill, colorMode, printCopies, sidesOverride]
   );
   const displayedBillAmount =
     manualBillOverride !== null
@@ -92,16 +107,53 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     setManualBillOverride(null);
   };
 
+  const handleSelectSides = (next: 'single' | 'double') => {
+    setSidesOverride(next);
+    setManualBillOverride(null);
+  };
+
+  const handleChangeCopies = (next: number) => {
+    const safe = Math.max(1, Math.min(50, Math.round(next || 1)));
+    setPrintCopies(safe);
+    setManualBillOverride(null);
+  };
+
   const handlePrintClick = async () => {
     if (sheets.length === 0) return;
     setBusyAction('print');
     try {
-      const processed = await prepareSheetsForPrint(sheets, {
+      const baseProcessed = await prepareSheetsForPrint(sheets, {
         colorMode,
         marginMm: 0,
         pageIndices: allIndices,
         copies: 1,
       });
+
+      let processed = baseProcessed;
+      if (printCopies > 1 && baseProcessed.length > 0) {
+        const needsDuplexSpacer =
+          sidesOverride === 'double' && baseProcessed.length % 2 === 1;
+        const spacer = needsDuplexSpacer
+          ? await createBlankSheetMatching(baseProcessed[0])
+          : null;
+        const expanded: PreparedA4Sheet[] = [];
+        for (let c = 0; c < printCopies; c++) {
+          for (const sheet of baseProcessed) {
+            expanded.push({
+              ...sheet,
+              id: `${sheet.id}-copy-${c + 1}`,
+            });
+          }
+          if (spacer && c < printCopies - 1) {
+            expanded.push({
+              ...spacer,
+              id: `${spacer.id}-copy-${c + 1}`,
+            });
+          }
+        }
+        processed = expanded;
+      }
+
       onExecutePrint(
         processed,
         autoClearAfterPrint,
@@ -109,10 +161,10 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           ? {
               amountInr: displayedBillAmount,
               colorMode,
-              copies: safeCopies,
+              copies: printCopies,
+              sidesOverride,
             }
-          : undefined,
-        isDuplexActive ? { enabled: true, reverseEven } : undefined
+          : undefined
       );
     } finally {
       setBusyAction(null);
@@ -127,7 +179,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         colorMode,
         marginMm: 0,
         pageIndices: allIndices,
-        copies: safeCopies,
+        copies: printCopies,
       });
       await onDownloadConfiguredPdf(processed);
     } finally {
@@ -173,8 +225,73 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               {t.printQuickPaperHint}: {displayPaper}
             </span>
             <span className="font-mono-tabular text-slate-900">
-              {sheets.length} sheet{sheets.length === 1 ? '' : 's'}
+              {printCopies > 1
+                ? `${sheets.length} × ${printCopies} = ${sheets.length * printCopies} sheets`
+                : `${sheets.length} sheet${sheets.length === 1 ? '' : 's'}`}
             </span>
+          </div>
+
+          {/* Copies Control (Auto-loaded from Customer QR Request) */}
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 ${
+              requestedCopies > 1 || printCopies > 1
+                ? 'border-amber-300 bg-amber-50/75'
+                : 'border-slate-200 bg-white'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-800">
+                  {t.copiesCountLabel}
+                </div>
+                {requestedCopies > 1 && (
+                  <div className="mt-0.5 text-[11px] font-semibold text-amber-800">
+                    {isTa
+                      ? `கஸ்டமர் கேட்டது: ${requestedCopies} காப்பீஸ்`
+                      : `Customer requested: ${requestedCopies} copies`}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleChangeCopies(printCopies - 1)}
+                  disabled={printCopies <= 1}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  aria-label="Decrease copies"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={printCopies}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) =>
+                    handleChangeCopies(clampInt(e.target.value, 1, 50, 1))
+                  }
+                  className="h-8 w-14 rounded-lg border border-slate-300 bg-white text-center font-mono-tabular text-sm font-extrabold text-slate-900 focus:border-blue-600 focus:outline-none"
+                  aria-label={t.copiesCountLabel}
+                />
+                <button
+                  type="button"
+                  onClick={() => handleChangeCopies(printCopies + 1)}
+                  disabled={printCopies >= 50}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  aria-label="Increase copies"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            {printCopies > 1 && (
+              <p className="mt-1.5 text-[11px] font-medium text-amber-900">
+                {isTa
+                  ? `${printCopies} காப்பீஸும் நேரடியாகத் தயாரிக்கப்பட்டுவிட்டது. Windows Print விண்டோவில் Copies-ஐ 1 என வைக்கவும்.`
+                  : `${printCopies} copies are already prepared. Keep Copies at 1 in the Windows Print dialog.`}
+              </p>
+            )}
           </div>
 
           {/* Color vs B&W Toggle */}
@@ -207,6 +324,46 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Optional Single-Side vs Double-Side Toggle (for billing) */}
+          {showSidesToggle && (
+            <div>
+              <label className="mb-2 block text-xs font-bold text-slate-700">
+                {isTa ? 'பிரிண்ட் பக்க முறை (பில் கணக்கு)' : 'Print Sides (Billing)'}
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectSides('single')}
+                  className={`rounded-xl border-2 px-3 py-2.5 text-xs font-bold transition-all ${
+                    (sidesOverride ?? 'single') === 'single'
+                      ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {isTa ? 'Single-Side (1 பக்கம்)' : 'Single-Side (1-Side)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSides('double')}
+                  className={`rounded-xl border-2 px-3 py-2.5 text-xs font-bold transition-all ${
+                    sidesOverride === 'double'
+                      ? 'border-indigo-700 bg-indigo-700 text-white shadow-sm shadow-indigo-700/20'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {isTa ? 'Double-Side (முன் & பின்)' : 'Double-Side (Front & Back)'}
+                </button>
+              </div>
+              {sidesOverride === 'double' && (
+                <p className="mt-1.5 text-[11px] font-medium text-indigo-700">
+                  {isTa
+                    ? 'Double-Side விலை கணக்கிடப்படும். Windows Print விண்டோவில் Two-sided ON செய்யவும்.'
+                    : 'Double-side rate applied. Select Two-sided in Windows Print dialog.'}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Amount Preview (Saved ONLY after Windows print dialog closes & user clicks OK) */}
           {autoBill && (
@@ -248,86 +405,6 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             </div>
           )}
 
-          {/* Optional Manual Duplex (Odd -> Flip -> Even) for non-duplex printers */}
-          {canManualDuplex && (
-            <div
-              className={`rounded-xl border p-3 transition-colors ${
-                isDuplexActive
-                  ? 'border-indigo-300 bg-indigo-50/70'
-                  : 'border-slate-200 bg-slate-50/70'
-              }`}
-            >
-              <label className="flex cursor-pointer items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
-                    <Copy className="h-3.5 w-3.5" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">
-                      {isTa
-                        ? 'Manual Front & Back (Duplex)'
-                        : 'Manual Front & Back (Duplex)'}
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-snug text-slate-600">
-                      {isTa
-                        ? 'சாதாரண பிரிண்டருக்கு மட்டும் (Auto-Duplex இருந்தால் OFF வைக்கவும்)'
-                        : 'For single-sided printers (keep OFF if printer has Auto-Duplex)'}
-                    </div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={manualDuplex}
-                  onChange={(e) => setManualDuplex(e.target.checked)}
-                  className="mt-1 h-4 w-4 shrink-0 rounded accent-indigo-700"
-                />
-              </label>
-
-              {isDuplexActive && (
-                <div className="mt-2.5 space-y-2 border-t border-indigo-200/80 pt-2.5 text-[11px]">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5">
-                      <div className="font-bold text-indigo-900">
-                        {isTa ? '1. முன் பக்கம் (Odd)' : '1. Front (Odd)'} · {oddCount}
-                      </div>
-                      <div className="truncate font-mono-tabular text-slate-600">
-                        {oddListLabel}
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5">
-                      <div className="font-bold text-indigo-900">
-                        {isTa ? '2. பின் பக்கம் (Even)' : '2. Back (Even)'} · {evenCount}
-                      </div>
-                      <div className="truncate font-mono-tabular text-slate-600">
-                        {evenListLabel}
-                      </div>
-                    </div>
-                  </div>
-
-                  <label className="flex cursor-pointer items-center gap-2 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={reverseEven}
-                      onChange={(e) => setReverseEven(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded accent-indigo-700"
-                    />
-                    <span className="font-medium">
-                      {isTa
-                        ? 'Even பக்கங்களை Reverse வரிசையில் பிரிண்ட் செய்'
-                        : 'Print Even pages in reverse order (face-up tray)'}
-                    </span>
-                  </label>
-
-                  <p className="font-semibold text-indigo-800">
-                    {isTa
-                      ? 'பின் பக்கம் (Even) முடியும் வரை ஃபைல் அழியாது — உடனே அடுத்த கட்டம் வரும்.'
-                      : 'Files stay open after Odd pages until you finish Step 2 (Even pages).'}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Auto-clear after print */}
           <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs font-medium text-slate-800">
             <input
@@ -355,20 +432,10 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             type="button"
             onClick={() => void handlePrintClick()}
             disabled={sheets.length === 0 || busyAction !== null}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-5 py-2.5 text-xs font-bold text-white shadow-sm disabled:opacity-50 whitespace-nowrap ${
-              isDuplexActive
-                ? 'bg-indigo-700 shadow-indigo-700/20 hover:bg-indigo-800'
-                : 'bg-blue-700 shadow-blue-700/20 hover:bg-blue-800'
-            }`}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm shadow-blue-700/20 hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
           >
             <Printer className="h-4 w-4" />
-            <span>
-              {isDuplexActive
-                ? isTa
-                  ? `1. Odd பிரிண்ட் (${oddCount})`
-                  : `1. Print Odd (${oddCount})`
-                : t.openPrintWindowBtn}
-            </span>
+            <span>{t.openPrintWindowBtn}</span>
           </button>
         </div>
       </div>

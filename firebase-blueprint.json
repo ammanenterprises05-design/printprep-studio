@@ -96,6 +96,19 @@
           "minimum": 1,
           "maximum": 20
         },
+        "distributorCode": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^([A-Z0-9_\\-]{3,24})?$"
+        },
+        "distributorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "qrPerFileOptions": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -180,6 +193,21 @@
         "adminNote": {
           "type": "string",
           "maxLength": 200
+        },
+        "distributorCode": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^([A-Z0-9_\\-]{3,24})?$"
+        },
+        "distributorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "submittedByRole": {
+          "type": "string",
+          "enum": ["shop", "distributor"],
+          "maxLength": 20
         },
         "createdAt": {
           "type": "string",
@@ -272,7 +300,9 @@
         "idCardColorRateInr": { "type": "integer" },
         "idCardBwRateInr": { "type": "integer" },
         "bwPageRateInr": { "type": "integer" },
+        "bwDoublePageRateInr": { "type": "integer" },
         "colorPageRateInr": { "type": "integer" },
+        "colorDoublePageRateInr": { "type": "integer" },
         "passportSheetRateInr": { "type": "integer" },
         "photoSheetRateInr": { "type": "integer" },
         "ratesConfigured": { "type": "boolean" },
@@ -378,6 +408,207 @@
         "createdAt"
       ]
     },
+    "DistributorInvite": {
+      "title": "DistributorInvite",
+      "description": "Admin-issued distributor invitation keyed by SHA-256 hash of lowercase email so invited partners can claim their distributor account on first Google sign-in.",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "commissionPct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "wholesaleMonthlyInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000
+        },
+        "wholesaleQuarterlyInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "wholesaleYearlyInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 250000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "maxLength": 20
+        },
+        "claimedUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteId",
+        "email",
+        "name",
+        "phone",
+        "code",
+        "commissionPct",
+        "wholesaleMonthlyInr",
+        "wholesaleYearlyInr",
+        "status",
+        "claimedUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DistributorCode": {
+      "title": "DistributorCode",
+      "description": "Minimal non-PII referral code directory readable by signed-in shops to verify a referral code before tagging.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "distributorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "distributorName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "maxLength": 20
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "distributorUid", "distributorName", "status", "updatedAt"]
+    },
+    "DistributorAccount": {
+      "title": "DistributorAccount",
+      "description": "Claimed distributor/reseller account keyed by Firebase Auth UID with read-only access to their own tagged shops.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "commissionPct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "wholesaleMonthlyInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000
+        },
+        "wholesaleQuarterlyInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "wholesaleYearlyInr": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 250000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "inviteId",
+        "email",
+        "name",
+        "phone",
+        "code",
+        "commissionPct",
+        "wholesaleMonthlyInr",
+        "wholesaleYearlyInr",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "DeviceSession": {
       "title": "DeviceSession",
       "description": "Active device/PC session tracked under a shop to enforce paid simultaneous system limits.",
@@ -416,6 +647,18 @@
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Admin role records; bootstrapped admin and manually promoted admins."
     },
+    "/distributorInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/DistributorInvite" },
+      "description": "Admin-managed distributor invitations keyed by email hash."
+    },
+    "/distributorCodes/{code}": {
+      "schema": { "$ref": "#/entities/DistributorCode" },
+      "description": "Non-PII referral code directory for validating ?ref=CODE links."
+    },
+    "/distributors/{uid}": {
+      "schema": { "$ref": "#/entities/DistributorAccount" },
+      "description": "Claimed distributor profiles scoped strictly to their own tagged shops."
+    },
     "/shops/{uid}": {
       "schema": { "$ref": "#/entities/ShopAccount" },
       "description": "Shop user accounts tracking server-verified 3-day trial start and manual subscription expiration."
@@ -426,7 +669,7 @@
     },
     "/subscriptionRequests/{requestId}": {
       "schema": { "$ref": "#/entities/SubscriptionRequest" },
-      "description": "Manual activation requests sent by shops for admin approval."
+      "description": "Manual activation requests sent by shops or their distributors for admin approval."
     },
     "/appSettings/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
