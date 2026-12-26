@@ -1643,6 +1643,7 @@ export default function App() {
               silent: true,
               color: desktopPrint.color,
               copies: 1,
+              ...(desktopPrint.pageSize ? { pageSize: desktopPrint.pageSize } : {}),
               duplexMode: desktopPrint.duplexMode,
             });
             if (cleaned || printJobSeqRef.current !== jobId) return;
@@ -2735,16 +2736,25 @@ export default function App() {
               }
             }
             if (allWords.length > 0) {
-              const { docs: wordDocs, notices } = await resolveWordEntriesToPdf(
-                allWords.map((wf) => ({
-                  name: wf.name,
-                  mimeType: wf.mimeType,
-                  bytes: getLiveFileBytes(wf),
-                }))
-              );
-              loadedDocs.push(...wordDocs);
-              if (notices.length > 0) {
-                setWorkspaceError(notices[0]);
+              for (const wf of allWords) {
+                const { docs: wordDocs, notices } = await resolveWordEntriesToPdf([
+                  {
+                    name: wf.name,
+                    mimeType: wf.mimeType,
+                    bytes: getLiveFileBytes(wf),
+                  },
+                ]);
+                for (const wd of wordDocs) {
+                  loadedDocs.push({
+                    ...wd,
+                    ...(wf.printSides ? { printSides: wf.printSides } : {}),
+                    ...(wf.printColor ? { printColor: wf.printColor } : {}),
+                    ...(typeof wf.copies === 'number' ? { copies: wf.copies } : {}),
+                  });
+                }
+                if (notices.length > 0) {
+                  setWorkspaceError(notices[0]);
+                }
               }
             }
             if (loadedDocs.length > 0) {
@@ -2887,16 +2897,25 @@ export default function App() {
         }
       }
       if (classified.wordFiles.length > 0) {
-        const { docs: wordDocs, notices } = await resolveWordEntriesToPdf(
-          classified.wordFiles.map((wf) => ({
-            name: wf.name,
-            mimeType: wf.mimeType,
-            bytes: getLiveFileBytes(wf),
-          }))
-        );
-        nextPdfDocs.push(...wordDocs);
-        if (notices.length > 0) {
-          errors.push(...notices);
+        for (const wf of classified.wordFiles) {
+          const { docs: wordDocs, notices } = await resolveWordEntriesToPdf([
+            {
+              name: wf.name,
+              mimeType: wf.mimeType,
+              bytes: getLiveFileBytes(wf),
+            },
+          ]);
+          for (const wd of wordDocs) {
+            nextPdfDocs.push({
+              ...wd,
+              ...(wf.printSides ? { printSides: wf.printSides } : {}),
+              ...(wf.printColor ? { printColor: wf.printColor } : {}),
+              ...(typeof wf.copies === 'number' ? { copies: wf.copies } : {}),
+            });
+          }
+          if (notices.length > 0) {
+            errors.push(...notices);
+          }
         }
       }
       const nextPdfSettings: PdfSettings = {
@@ -4410,9 +4429,64 @@ export default function App() {
       </div>
 
       <Suspense fallback={null}>
-        {printModalOpen && (
+        {printModalOpen && (() => {
+          const sharedPdfSides: 'single' | 'double' | undefined = (() => {
+            if (mode !== 'pdf' || printModalIsBatchAll) return undefined;
+            if (printModalSinglePdfDocId) {
+              return (
+                pdfDocs.find((d) => d.id === printModalSinglePdfDocId)?.printSides ??
+                'single'
+              );
+            }
+            if (pdfDocs.length === 1) {
+              return pdfDocs[0]?.printSides ?? 'single';
+            }
+            if (pdfDocs.length > 1) {
+              const firstSides = pdfDocs[0]?.printSides ?? 'single';
+              return pdfDocs.every((d) => (d.printSides ?? 'single') === firstSides)
+                ? firstSides
+                : undefined;
+            }
+            return undefined;
+          })();
+          const canShowSidesToggle =
+            mode === 'pdf' &&
+            !printModalIsBatchAll &&
+            Boolean(
+              printModalSinglePdfDocId ||
+                pdfDocs.length === 1 ||
+                (pdfDocs.length > 1 && sharedPdfSides !== undefined)
+            );
+          const resolvedInitialColor: 'color' | 'bw' =
+            mode === 'pdf' && !printModalIsBatchAll
+              ? (() => {
+                  const targetDoc = printModalSinglePdfDocId
+                    ? pdfDocs.find((d) => d.id === printModalSinglePdfDocId)
+                    : pdfDocs.length === 1
+                    ? pdfDocs[0]
+                    : undefined;
+                  if (targetDoc?.printColor) return targetDoc.printColor;
+                  return activeJobHasExplicitColor ? activeJobPrintColor : 'bw';
+                })()
+              : activeJobHasExplicitColor
+              ? activeJobPrintColor
+              : mode === 'passport' || mode === 'photos'
+              ? 'color'
+              : 'bw';
+          const resolvedInitialCopies =
+            mode === 'pdf' && !printModalIsBatchAll
+              ? (() => {
+                  const targetDoc = printModalSinglePdfDocId
+                    ? pdfDocs.find((d) => d.id === printModalSinglePdfDocId)
+                    : pdfDocs.length === 1
+                    ? pdfDocs[0]
+                    : undefined;
+                  return targetDoc?.copies ?? activeJobCopies;
+                })()
+              : activeJobCopies;
+          return (
           <PrintModal
-            key={`${printModalSinglePdfDocId ?? 'all'}-${printModalIsBatchAll ? 'b' : 's'}-${activeJobCopies}-${(printModalSheets ?? preparedSheets).length}`}
+            key={`${printModalSinglePdfDocId ?? 'all'}-${printModalIsBatchAll ? 'b' : 's'}-${resolvedInitialColor}-${sharedPdfSides ?? 'none'}-${resolvedInitialCopies}-${(printModalSheets ?? preparedSheets).length}`}
             sheets={printModalSheets ?? preparedSheets}
             paperSize={
               mode === 'passport'
@@ -4431,50 +4505,10 @@ export default function App() {
                 ? t.clearSectionOnlyLabel
                 : undefined
             }
-            initialColorMode={
-              mode === 'pdf' && !printModalIsBatchAll
-                ? (() => {
-                    const targetDoc = printModalSinglePdfDocId
-                      ? pdfDocs.find((d) => d.id === printModalSinglePdfDocId)
-                      : pdfDocs.length === 1
-                      ? pdfDocs[0]
-                      : undefined;
-                    if (targetDoc?.printColor) return targetDoc.printColor;
-                    return activeJobHasExplicitColor ? activeJobPrintColor : 'bw';
-                  })()
-                : activeJobHasExplicitColor
-                ? activeJobPrintColor
-                : mode === 'passport' || mode === 'photos'
-                ? 'color'
-                : 'bw'
-            }
-            initialSides={
-              mode === 'pdf' && !printModalIsBatchAll
-                ? printModalSinglePdfDocId
-                  ? pdfDocs.find((d) => d.id === printModalSinglePdfDocId)
-                      ?.printSides ?? 'single'
-                  : pdfDocs.length === 1
-                  ? pdfDocs[0]?.printSides ?? 'single'
-                  : undefined
-                : undefined
-            }
-            showSidesToggle={
-              mode === 'pdf' &&
-              Boolean(printModalSinglePdfDocId || pdfDocs.length === 1) &&
-              !printModalIsBatchAll
-            }
-            initialCopies={
-              mode === 'pdf' && !printModalIsBatchAll
-                ? (() => {
-                    const targetDoc = printModalSinglePdfDocId
-                      ? pdfDocs.find((d) => d.id === printModalSinglePdfDocId)
-                      : pdfDocs.length === 1
-                      ? pdfDocs[0]
-                      : undefined;
-                    return targetDoc?.copies ?? activeJobCopies;
-                  })()
-                : activeJobCopies
-            }
+            initialColorMode={resolvedInitialColor}
+            initialSides={sharedPdfSides}
+            showSidesToggle={canShowSidesToggle}
+            initialCopies={resolvedInitialCopies}
             calculateBill={getBillForPrintModal}
             t={t}
             onExecutePrint={handleExecutePrint}
@@ -4488,7 +4522,8 @@ export default function App() {
               setPrintModalSinglePdfDocId(null);
             }}
           />
-        )}
+          );
+        })()}
 
         {pendingPayment && (
           <PaymentConfirmModal

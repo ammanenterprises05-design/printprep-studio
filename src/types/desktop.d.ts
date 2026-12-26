@@ -32,6 +32,7 @@ export interface DesktopPrintOptions {
   silent?: boolean;
   color?: boolean;
   copies?: number;
+  pageSize?: string;
   duplexMode?: 'simplex' | 'shortEdge' | 'longEdge';
 }
 

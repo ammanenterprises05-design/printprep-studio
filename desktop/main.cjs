@@ -1013,6 +1013,79 @@ function runElectronPrintAttempt(printOptions) {
   });
 }
 
+function normalizeElectronPageSize(raw) {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (upper === 'A3') return 'A3';
+  if (upper === 'A4') return 'A4';
+  if (upper === 'A5') return 'A5';
+  if (upper === 'LEGAL') return 'Legal';
+  if (upper === 'LETTER') return 'Letter';
+  if (upper === 'TABLOID') return 'Tabloid';
+  return '';
+}
+
+function mapWinDuplexMode(duplexMode) {
+  if (duplexMode === 'longEdge') return 'TwoSidedLongEdge';
+  if (duplexMode === 'shortEdge') return 'TwoSidedShortEdge';
+  if (duplexMode === 'simplex') return 'OneSided';
+  return '';
+}
+
+function readWindowsDuplexMode(printerName) {
+  if (process.platform !== 'win32' || !printerName) return Promise.resolve('');
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-PrintConfiguration -PrinterName $env:PPS_PRINTER -ErrorAction Stop).DuplexingMode',
+      ],
+      {
+        env: { ...process.env, PPS_PRINTER: printerName },
+        timeout: 5000,
+        windowsHide: true,
+      },
+      (err, stdout) => {
+        if (err) {
+          resolve('');
+          return;
+        }
+        const val = String(stdout || '').trim();
+        if (val === 'OneSided' || val === 'TwoSidedLongEdge' || val === 'TwoSidedShortEdge') {
+          resolve(val);
+        } else {
+          resolve('');
+        }
+      }
+    );
+  });
+}
+
+function setWindowsDuplexMode(printerName, winMode) {
+  if (process.platform !== 'win32' || !printerName || !winMode) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Set-PrintConfiguration -PrinterName $env:PPS_PRINTER -DuplexingMode $env:PPS_DUPLEX -ErrorAction Stop',
+      ],
+      {
+        env: { ...process.env, PPS_PRINTER: printerName, PPS_DUPLEX: winMode },
+        timeout: 6000,
+        windowsHide: true,
+      },
+      (err) => {
+        resolve(!err);
+      }
+    );
+  });
+}
+
 ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
   if (!printprepView || printprepView.webContents.isDestroyed()) {
     return { ok: false, error: 'WINDOW_NOT_READY' };
@@ -1021,10 +1094,14 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
     return { ok: false, error: 'PRINT_BUSY' };
   }
   printCallInProgress = true;
+  let deviceName = '';
+  let previousWinDuplex = '';
+  let needsDuplexRestore = false;
   try {
-    const deviceName = typeof opts.deviceName === 'string' ? opts.deviceName.trim() : '';
+    deviceName = typeof opts.deviceName === 'string' ? opts.deviceName.trim() : '';
     const silent = Boolean(opts.silent && deviceName);
     const color = typeof opts.color === 'boolean' ? opts.color : true;
+    const pageSize = normalizeElectronPageSize(opts.pageSize);
 
     // Ensure the main window & printprep WebContentsView own focus so the Windows print dialog opens in front on the first click
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1052,16 +1129,36 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
       ? Math.max(1, Math.min(50, Math.round(rawCopies)))
       : 1;
 
+    // Many Windows auto-duplex drivers (Pantum, HP, Canon, Epson) ignore Chromium's silent duplexMode
+    // unless the Windows PrintConfiguration matches. Switch it temporarily for this job and restore after spooling.
+    if (silent && deviceName && duplexMode && process.platform === 'win32') {
+      const targetWinDuplex = mapWinDuplexMode(duplexMode);
+      if (targetWinDuplex) {
+        previousWinDuplex = await readWindowsDuplexMode(deviceName);
+        if (previousWinDuplex && previousWinDuplex !== targetWinDuplex) {
+          const switched = await setWindowsDuplexMode(deviceName, targetWinDuplex);
+          if (switched) {
+            needsDuplexRestore = true;
+          }
+        }
+      }
+    }
+
     const printOptions = {
       silent,
       printBackground: true,
       color,
       copies,
-      dpi: { horizontal: 300, vertical: 300 },
       margins: { marginType: 'none' },
     };
+    if (!duplexMode) {
+      printOptions.dpi = { horizontal: 300, vertical: 300 };
+    }
     if (deviceName) {
       printOptions.deviceName = deviceName;
+    }
+    if (pageSize) {
+      printOptions.pageSize = pageSize;
     }
     if (duplexMode) {
       printOptions.duplexMode = duplexMode;
@@ -1069,7 +1166,7 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
 
     let result = await runElectronPrintAttempt(printOptions);
 
-    // Retry once without explicit dpi/deviceName if driver rejected them on first call
+    // Retry once with minimal options if driver rejected an optional parameter on first call
     if (!result.ok && result.error !== 'CANCELLED') {
       await new Promise((r) => setTimeout(r, 180));
       if (!printprepView || printprepView.webContents.isDestroyed()) {
@@ -1086,6 +1183,9 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
       if (silent && deviceName) {
         fallbackOpts.deviceName = deviceName;
       }
+      if (pageSize) {
+        fallbackOpts.pageSize = pageSize;
+      }
       if (duplexMode) {
         fallbackOpts.duplexMode = duplexMode;
       }
@@ -1100,6 +1200,11 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
 
     return { ok: result.ok, ...(result.error ? { error: result.error } : {}) };
   } finally {
+    if (needsDuplexRestore && deviceName && previousWinDuplex) {
+      // Allow Windows spooler to latch this job's DEVMODE before restoring the printer's previous duplex setting
+      await new Promise((r) => setTimeout(r, 1200));
+      await setWindowsDuplexMode(deviceName, previousWinDuplex);
+    }
     printCallInProgress = false;
   }
 });

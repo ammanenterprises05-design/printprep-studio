@@ -54,6 +54,7 @@ export interface PrintEarningSubmission {
 export interface DesktopDirectPrintTarget {
   deviceName: string;
   color: boolean;
+  pageSize?: string;
   duplexMode: 'simplex' | 'longEdge';
 }
 
@@ -120,6 +121,11 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     setPrintCopies(requestedCopies);
     setManualBillOverride(null);
   }, [requestedCopies]);
+
+  useEffect(() => {
+    setSidesOverride(showSidesToggle ? initialSides ?? 'single' : initialSides);
+    setManualBillOverride(null);
+  }, [initialSides, showSidesToggle]);
 
   useEffect(() => {
     if (!isDesktop || !desktopBridge?.listPrinters) return;
@@ -236,6 +242,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         processed = expanded;
       }
 
+      const resolvedPaperSize = sheets[0]?.paperSize ?? paperSize;
       const wantDouble = sidesOverride === 'double' && processed.length > 1;
       const canUseDirectPrint =
         isDesktop &&
@@ -245,6 +252,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         ? {
             deviceName: selectedPrinter,
             color: colorMode === 'color',
+            pageSize: resolvedPaperSize,
             duplexMode: wantDouble ? 'longEdge' : 'simplex',
           }
         : undefined;
