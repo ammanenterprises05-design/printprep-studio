@@ -98,23 +98,18 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       });
   }, [shop.uid]);
 
-  const addonMonthly = config.addonMonthlyPriceInr ?? 99;
-  const addonYearly = config.addonYearlyPriceInr ?? 799;
+  const addonMonthly = config.addonMonthlyPriceInr ?? 29;
   const extraPcs = Math.max(0, pcCount - 1);
+  const monthlyBase = config.monthlyPriceInr || 199;
+  const quarterlyBase = config.quarterlyPriceInr || 499;
 
   const selectedPlanBasePrice =
-    planRequested === 'monthly'
-      ? config.monthlyPriceInr
-      : planRequested === 'quarterly'
-      ? config.quarterlyPriceInr
-      : config.yearlyPriceInr;
+    planRequested === 'quarterly' ? quarterlyBase : monthlyBase;
 
-  const extraPcCost =
-    planRequested === 'yearly'
-      ? extraPcs * addonYearly
-      : planRequested === 'quarterly'
-      ? extraPcs * addonMonthly * 3
-      : extraPcs * addonMonthly;
+  const extraPcUnitPrice =
+    planRequested === 'quarterly' ? addonMonthly * 3 : addonMonthly;
+
+  const extraPcCost = extraPcs * extraPcUnitPrice;
 
   const totalPayableInr = selectedPlanBasePrice + extraPcCost;
 
@@ -185,11 +180,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   }) => {
     if (!adminWaNumber) return '';
     const planText =
-      params.plan === 'monthly'
-        ? 'Monthly'
-        : params.plan === 'quarterly'
-        ? 'Quarterly'
-        : 'Yearly';
+      params.plan === 'quarterly' ? 'Quarterly' : 'Monthly';
     const lines = [
       'New Renewal Request!',
       `Shop: ${params.shopTitle || shop.shopName || shop.displayName}`,
@@ -319,10 +310,24 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     }
   };
 
-  const planCards: { id: PaidPlanOption; title: string; price: number }[] = [
-    { id: 'monthly', title: t.subPlanMonthly, price: config.monthlyPriceInr },
-    { id: 'quarterly', title: t.subPlanQuarterly, price: config.quarterlyPriceInr },
-    { id: 'yearly', title: t.subPlanYearly, price: config.yearlyPriceInr },
+  const planCards: {
+    id: PaidPlanOption;
+    title: string;
+    price: number;
+    addonNote: string;
+  }[] = [
+    {
+      id: 'monthly',
+      title: t.subPlanMonthly,
+      price: monthlyBase,
+      addonNote: `+₹${addonMonthly} / extra PC`,
+    },
+    {
+      id: 'quarterly',
+      title: t.subPlanQuarterly,
+      price: quarterlyBase,
+      addonNote: `+₹${addonMonthly * 3} / extra PC`,
+    },
   ];
 
   const isSuspended = access.state === 'suspended';
@@ -536,7 +541,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                     {t.subSelectPlanLabel}
                   </label>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {planCards.map((p) => (
                       <button
                         key={p.id}
@@ -549,8 +554,13 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                         }`}
                       >
                         <div className="text-xs font-semibold">{p.title}</div>
-                        <div className="mt-1 font-mono-tabular text-sm font-extrabold text-slate-900">
-                          ₹{p.price}
+                        <div className="mt-1 flex items-baseline justify-between gap-2">
+                          <span className="font-mono-tabular text-sm font-extrabold text-slate-900">
+                            ₹{p.price}
+                          </span>
+                          <span className="font-mono-tabular text-[10px] font-semibold text-indigo-700">
+                            {p.addonNote}
+                          </span>
                         </div>
                       </button>
                     ))}
@@ -608,14 +618,12 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                             ₹{totalPayableInr.toLocaleString('en-IN')}
                           </div>
                           <div className="text-[11px] font-medium text-slate-600">
-                            {planRequested === 'monthly'
-                              ? t.subPlanMonthly
-                              : planRequested === 'quarterly'
+                            {planRequested === 'quarterly'
                               ? t.subPlanQuarterly
-                              : t.subPlanYearly}{' '}
+                              : t.subPlanMonthly}{' '}
                             · {pcCount} PC{pcCount > 1 ? 's' : ''}
                             {extraPcCost > 0
-                              ? ` (₹${selectedPlanBasePrice} + ₹${extraPcCost})`
+                              ? ` (₹${selectedPlanBasePrice} + ${extraPcs}×₹${extraPcUnitPrice})`
                               : ''}
                           </div>
                         </div>

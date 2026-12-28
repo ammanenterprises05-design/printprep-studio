@@ -282,6 +282,40 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPublicPricing(data) {
+      return data.keys().hasAll([
+          'monthlyPriceInr',
+          'quarterlyPriceInr',
+          'addonMonthlyPriceInr',
+          'trialDays',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'monthlyPriceInr',
+          'quarterlyPriceInr',
+          'yearlyPriceInr',
+          'addonMonthlyPriceInr',
+          'addonYearlyPriceInr',
+          'trialDays',
+          'updatedAt'
+        ]) &&
+        data.monthlyPriceInr is int &&
+        data.monthlyPriceInr >= 0 &&
+        data.monthlyPriceInr <= 50000 &&
+        data.quarterlyPriceInr is int &&
+        data.quarterlyPriceInr >= 0 &&
+        data.quarterlyPriceInr <= 100000 &&
+        (!('yearlyPriceInr' in data) || (data.yearlyPriceInr is int && data.yearlyPriceInr >= 0 && data.yearlyPriceInr <= 250000)) &&
+        data.addonMonthlyPriceInr is int &&
+        data.addonMonthlyPriceInr >= 0 &&
+        data.addonMonthlyPriceInr <= 50000 &&
+        (!('addonYearlyPriceInr' in data) || (data.addonYearlyPriceInr is int && data.addonYearlyPriceInr >= 0 && data.addonYearlyPriceInr <= 250000)) &&
+        data.trialDays is int &&
+        data.trialDays >= 1 &&
+        data.trialDays <= 30 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidShopRates(data, uid) {
       return data.keys().hasAll([
           'shopUid',
@@ -827,6 +861,23 @@ service cloud.firestore {
         isValidId(configId) &&
         configId == 'config' &&
         isValidAppConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 4B. Public Non-PII Pricing Collection (read by main website landing page)
+    match /publicSettings/{configId} {
+      allow get: if isValidId(configId) && configId == 'pricing';
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'pricing' &&
+        isValidPublicPricing(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'pricing' &&
+        isValidPublicPricing(incoming()) &&
         incoming().updatedAt == request.time;
       allow delete: if false;
     }

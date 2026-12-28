@@ -129,7 +129,7 @@ async function renderPdfPageToWhiteCanvas(
   const rawCanvas = document.createElement('canvas');
   rawCanvas.width = w;
   rawCanvas.height = h;
-  const rawCtx = rawCanvas.getContext('2d');
+  const rawCtx = rawCanvas.getContext('2d', { alpha: false });
   if (!rawCtx) {
     throw new Error('CANVAS_CONTEXT_FAILED');
   }
@@ -138,19 +138,8 @@ async function renderPdfPageToWhiteCanvas(
 
   await page.render({ canvasContext: rawCtx, viewport: vp }).promise;
 
-  const whiteCanvas = document.createElement('canvas');
-  whiteCanvas.width = w;
-  whiteCanvas.height = h;
-  const wCtx = whiteCanvas.getContext('2d');
-  if (!wCtx) {
-    throw new Error('CANVAS_CONTEXT_FAILED');
-  }
-  wCtx.fillStyle = '#ffffff';
-  wCtx.fillRect(0, 0, w, h);
-  wCtx.drawImage(rawCanvas, 0, 0);
-
   return {
-    canvas: whiteCanvas,
+    canvas: rawCanvas,
     widthPt: vp1.width,
     heightPt: vp1.height,
   };
@@ -191,7 +180,8 @@ export function detectPdfDigitalSignature(pdfBytes: Uint8Array): boolean {
 
 export async function loadPdfWithSignatureInfo(
   pdfBytes: Uint8Array,
-  password?: string
+  password?: string,
+  onThumbsUpdate?: (thumbs: PdfPageThumb[]) => void
 ): Promise<{ thumbs: PdfPageThumb[]; hasDigitalSignature: boolean }> {
   const copy = assertValidPdfBytes(pdfBytes);
   let hasDigitalSignature = detectPdfDigitalSignature(pdfBytes);
@@ -200,6 +190,7 @@ export async function loadPdfWithSignatureInfo(
     ...(password !== undefined ? { password } : {}),
   });
   let pdf: pdfjsLib.PDFDocumentProxy | null = null;
+  let handedOffToBackground = false;
   try {
     pdf = await loadingTask.promise;
     const totalPages = pdf.numPages;
@@ -228,7 +219,7 @@ export async function loadPdfWithSignatureInfo(
           }
         }
         const vp1 = page.getViewport({ scale: 1 });
-        const thumbScale = Math.min(0.42, 220 / Math.max(1, vp1.width, vp1.height));
+        const thumbScale = Math.min(0.36, 180 / Math.max(1, vp1.width, vp1.height));
         const vp = page.getViewport({ scale: thumbScale });
         const w = Math.max(1, Math.round(vp.width));
         const h = Math.max(1, Math.round(vp.height));
@@ -248,7 +239,7 @@ export async function loadPdfWithSignatureInfo(
           pageNumber: pageNum,
           widthPt: vp1.width,
           heightPt: vp1.height,
-          thumbnailUrl: canvas.toDataURL('image/jpeg', 0.72),
+          thumbnailUrl: canvas.toDataURL('image/jpeg', 0.62),
           selected: true,
           rotation: 0,
         };
@@ -257,7 +248,55 @@ export async function loadPdfWithSignatureInfo(
       }
     };
 
-    const PAGE_CONCURRENCY = 3;
+    const cleanupPdf = async () => {
+      if (pdf) {
+        await pdf.cleanup().catch(() => undefined);
+        pdf = null;
+      }
+      await loadingTask.destroy().catch(() => undefined);
+    };
+
+    if (onThumbsUpdate && totalPages > 1) {
+      // Phase 1 (instant): render Page 1 immediately, fill placeholders for 2..N, return right away
+      await renderSingleThumb(1);
+      const refW = thumbs[0]?.widthPt ?? 595;
+      const refH = thumbs[0]?.heightPt ?? 842;
+      for (let p = 2; p <= totalPages; p += 1) {
+        thumbs[p - 1] = {
+          pageNumber: p,
+          widthPt: refW,
+          heightPt: refH,
+          thumbnailUrl: '',
+          selected: true,
+          rotation: 0,
+        };
+      }
+      handedOffToBackground = true;
+      const snapshot = thumbs.slice();
+
+      // Phase 2 (background): stream remaining page thumbnails in parallel batches of 6
+      void (async () => {
+        try {
+          const PAGE_CONCURRENCY = 6;
+          for (let start = 2; start <= totalPages; start += PAGE_CONCURRENCY) {
+            const batch: Promise<void>[] = [];
+            for (let p = start; p < start + PAGE_CONCURRENCY && p <= totalPages; p += 1) {
+              batch.push(renderSingleThumb(p));
+            }
+            await Promise.all(batch);
+            onThumbsUpdate(thumbs.slice());
+          }
+        } catch {
+          // Non-fatal background thumbnail error
+        } finally {
+          await cleanupPdf();
+        }
+      })();
+
+      return { thumbs: snapshot, hasDigitalSignature };
+    }
+
+    const PAGE_CONCURRENCY = 6;
     for (let start = 1; start <= totalPages; start += PAGE_CONCURRENCY) {
       const batch: Promise<void>[] = [];
       for (let p = start; p < start + PAGE_CONCURRENCY && p <= totalPages; p += 1) {
@@ -270,10 +309,12 @@ export async function loadPdfWithSignatureInfo(
   } catch (err) {
     throw normalizePdfError(err);
   } finally {
-    if (pdf) {
-      await pdf.cleanup().catch(() => undefined);
+    if (!handedOffToBackground) {
+      if (pdf) {
+        await pdf.cleanup().catch(() => undefined);
+      }
+      await loadingTask.destroy().catch(() => undefined);
     }
-    await loadingTask.destroy().catch(() => undefined);
   }
 }
 
@@ -562,7 +603,7 @@ export async function buildMultiPdfA4Sheets(
   const margin = 48;
   const resScale = paperSize === 'A3' ? 1.35 : 1;
   const targetRes = Math.round(
-    (settings.pagesPerSheet === 1 ? 2250 : settings.pagesPerSheet === 2 ? 1650 : 1200) *
+    (settings.pagesPerSheet === 1 ? 1950 : settings.pagesPerSheet === 2 ? 1550 : 1150) *
       resScale
   );
 
@@ -571,7 +612,7 @@ export async function buildMultiPdfA4Sheets(
     const activePages = doc.pages.filter((p) => p.selected);
     if (activePages.length === 0) continue;
 
-    const renderedCanvases: HTMLCanvasElement[] = [];
+    const renderedCanvases: HTMLCanvasElement[] = new Array(activePages.length);
     const copy = assertValidPdfBytes(doc.bytes);
     const loadingTask = pdfjsLib.getDocument({
       data: copy,
@@ -580,13 +621,15 @@ export async function buildMultiPdfA4Sheets(
     let pdf: pdfjsLib.PDFDocumentProxy | null = null;
     try {
       pdf = await loadingTask.promise;
+      const trim = Math.max(0, Math.min(0.15, settings.trimMarginPct / 100));
 
-      for (const item of activePages) {
-        const page = await pdf.getPage(item.pageNumber);
+      const renderActivePage = async (idx: number): Promise<void> => {
+        const item = activePages[idx];
+        const page = await pdf!.getPage(item.pageNumber);
         try {
           const vp1 = page.getViewport({ scale: 1, rotation: item.rotation });
           const scale = Math.min(
-            3.5,
+            3.2,
             targetRes / Math.max(1, Math.max(vp1.width, vp1.height))
           );
           const { canvas: rawCanvas } = await renderPdfPageToWhiteCanvas(
@@ -595,29 +638,45 @@ export async function buildMultiPdfA4Sheets(
             item.rotation
           );
 
-          const trim = Math.max(0, Math.min(0.15, settings.trimMarginPct / 100));
-          const sx = Math.round(rawCanvas.width * trim);
-          const sy = Math.round(rawCanvas.height * trim);
-          const sw = Math.max(10, rawCanvas.width - sx * 2);
-          const sh = Math.max(10, rawCanvas.height - sy * 2);
+          let targetCanvas = rawCanvas;
+          let tw = rawCanvas.width;
+          let th = rawCanvas.height;
 
-          const cleanCanvas = document.createElement('canvas');
-          cleanCanvas.width = sw;
-          cleanCanvas.height = sh;
-          const cCtx = cleanCanvas.getContext('2d')!;
-          cCtx.fillStyle = '#ffffff';
-          cCtx.fillRect(0, 0, sw, sh);
-          cCtx.drawImage(rawCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+          if (trim > 0) {
+            const sx = Math.round(rawCanvas.width * trim);
+            const sy = Math.round(rawCanvas.height * trim);
+            tw = Math.max(10, rawCanvas.width - sx * 2);
+            th = Math.max(10, rawCanvas.height - sy * 2);
+            const trimmedCanvas = document.createElement('canvas');
+            trimmedCanvas.width = tw;
+            trimmedCanvas.height = th;
+            const tCtx = trimmedCanvas.getContext('2d', { alpha: false })!;
+            tCtx.fillStyle = '#ffffff';
+            tCtx.fillRect(0, 0, tw, th);
+            tCtx.drawImage(rawCanvas, sx, sy, tw, th, 0, 0, tw, th);
+            targetCanvas = trimmedCanvas;
+          }
+
+          const cCtx = targetCanvas.getContext('2d', { alpha: false })!;
           const cleanOpts = item.clean ?? settings.scanClean;
           if (cleanOpts) {
-            applyScanCleanToCanvas(cCtx, sw, sh, cleanOpts);
-          } else {
-            applyCanvasToneFilter(cCtx, sw, sh, settings.filter);
+            applyScanCleanToCanvas(cCtx, tw, th, cleanOpts);
+          } else if (settings.filter !== 'original') {
+            applyCanvasToneFilter(cCtx, tw, th, settings.filter);
           }
-          renderedCanvases.push(cleanCanvas);
+          renderedCanvases[idx] = targetCanvas;
         } finally {
           page.cleanup();
         }
+      };
+
+      const PAGE_CONCURRENCY = 4;
+      for (let start = 0; start < activePages.length; start += PAGE_CONCURRENCY) {
+        const batch: Promise<void>[] = [];
+        for (let i = start; i < start + PAGE_CONCURRENCY && i < activePages.length; i += 1) {
+          batch.push(renderActivePage(i));
+        }
+        await Promise.all(batch);
       }
     } catch (err) {
       throw normalizePdfError(err);
@@ -681,8 +740,8 @@ export async function buildMultiPdfA4Sheets(
         label: `PDF Sheet ${sheets.length + 1}`,
         dataUrl:
           settings.filter === 'xerox-bw'
-            ? sheetCanvas.toDataURL('image/png')
-            : sheetCanvas.toDataURL('image/jpeg', 0.97),
+            ? sheetCanvas.toDataURL('image/jpeg', 0.92)
+            : sheetCanvas.toDataURL('image/jpeg', 0.94),
         orientation: isLandscape ? 'landscape' : 'portrait',
         paperSize,
         groupId: doc.id,

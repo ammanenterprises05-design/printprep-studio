@@ -83,6 +83,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     string | null
   >(null);
   const [config, setConfig] = useState<AppConfig>(initialConfig);
+  useEffect(() => {
+    setConfig(initialConfig);
+  }, [initialConfig]);
   const [shopSearch, setShopSearch] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -1350,10 +1353,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Monthly (₹)
+                    Main PC Monthly (₹)
                   </label>
                   <input
                     type="number"
@@ -1369,7 +1372,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Quarterly (₹)
+                    Main PC Quarterly (₹)
                   </label>
                   <input
                     type="number"
@@ -1384,57 +1387,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Yearly (₹)
-                  </label>
-                  <input
-                    type="number"
-                    value={config.yearlyPriceInr}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        yearlyPriceInr: clampInt(e.target.value, 0, 250000, 1499),
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono-tabular text-xs text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
                   <label className="mb-1 block text-xs font-semibold text-indigo-700">
-                    Extra PC Add-On Monthly (₹ / PC)
+                    Extra PC Add-On / Mo (₹)
                   </label>
                   <input
                     type="number"
-                    value={config.addonMonthlyPriceInr ?? 99}
+                    value={config.addonMonthlyPriceInr ?? 29}
                     onChange={(e) =>
                       setConfig({
                         ...config,
-                        addonMonthlyPriceInr: clampInt(e.target.value, 0, 50000, 99),
-                      })
-                    }
-                    className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 font-mono-tabular text-xs text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-indigo-700">
-                    Extra PC Add-On Yearly (₹ / PC)
-                  </label>
-                  <input
-                    type="number"
-                    value={config.addonYearlyPriceInr ?? 799}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        addonYearlyPriceInr: clampInt(e.target.value, 0, 250000, 799),
+                        addonMonthlyPriceInr: clampInt(e.target.value, 0, 50000, 29),
                       })
                     }
                     className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 font-mono-tabular text-xs text-slate-900"
                   />
                 </div>
               </div>
+              <p className="text-[11px] text-slate-500">
+                Standard plan: Main PC ₹199/mo · ₹499/3 mo · Extra PC Add-On ₹29/PC/mo. Click Save to update both Website and GPay QR live.
+              </p>
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -1451,12 +1422,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
 
-              <button
-                type="submit"
-                className="rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
-              >
-                {t.adminSaveConfigBtn}
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="submit"
+                  className="rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  {t.adminSaveConfigBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      monthlyPriceInr: 199,
+                      quarterlyPriceInr: 499,
+                      addonMonthlyPriceInr: 29,
+                    }))
+                  }
+                  className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                >
+                  Set ₹199 / ₹499 / Add-On ₹29
+                </button>
+              </div>
             </form>
           )}
         </div>

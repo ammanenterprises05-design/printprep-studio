@@ -258,7 +258,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   monthlyPriceInr: 199,
   quarterlyPriceInr: 499,
   yearlyPriceInr: 1499,
-  addonMonthlyPriceInr: 99,
+  addonMonthlyPriceInr: 29,
   addonYearlyPriceInr: 799,
   trialDays: 3,
   supportNote:
@@ -937,19 +937,44 @@ export async function getAppConfig(): Promise<AppConfig> {
     const snap = await getDoc(doc(db, 'appSettings', 'config'));
     if (!snap.exists()) return DEFAULT_APP_CONFIG;
     const d = snap.data();
+    const updatedAtMs = d.updatedAt ? tsToMs(d.updatedAt) : 0;
+    const LEGACY_ADDON_CUTOFF_MS = Date.UTC(2026, 11, 28, 9, 45, 0);
+    const rawAddonMonthly = Number(d.addonMonthlyPriceInr ?? 29);
+    const normalizedAddonMonthly =
+      rawAddonMonthly === 99 && (updatedAtMs <= 0 || updatedAtMs < LEGACY_ADDON_CUTOFF_MS)
+        ? 29
+        : rawAddonMonthly;
     return {
       adminContactPhone: String(d.adminContactPhone ?? ''),
       upiId: String(d.upiId ?? ''),
       monthlyPriceInr: Number(d.monthlyPriceInr ?? 199),
       quarterlyPriceInr: Number(d.quarterlyPriceInr ?? 499),
       yearlyPriceInr: Number(d.yearlyPriceInr ?? 1499),
-      addonMonthlyPriceInr: Number(d.addonMonthlyPriceInr ?? 99),
+      addonMonthlyPriceInr: normalizedAddonMonthly,
       addonYearlyPriceInr: Number(d.addonYearlyPriceInr ?? 799),
       trialDays: Number(d.trialDays ?? 3),
       supportNote: String(d.supportNote ?? DEFAULT_APP_CONFIG.supportNote),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function getPublicPricing(): Promise<Partial<AppConfig> | null> {
+  try {
+    const snap = await getDoc(doc(db, 'publicSettings', 'pricing'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      monthlyPriceInr: Number(d.monthlyPriceInr ?? 199),
+      quarterlyPriceInr: Number(d.quarterlyPriceInr ?? 499),
+      yearlyPriceInr: Number(d.yearlyPriceInr ?? 1499),
+      addonMonthlyPriceInr: Number(d.addonMonthlyPriceInr ?? 29),
+      addonYearlyPriceInr: Number(d.addonYearlyPriceInr ?? 799),
+      trialDays: Number(d.trialDays ?? 3),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -1268,51 +1293,69 @@ export async function adminRejectRequest(
 export async function adminSaveAppConfig(config: AppConfig): Promise<void> {
   const path = 'appSettings/config';
   try {
-    await setDoc(doc(db, 'appSettings', 'config'), {
+    const monthlyPriceInr = clampInt(
+      config.monthlyPriceInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxMonthly,
+      199
+    );
+    const quarterlyPriceInr = clampInt(
+      config.quarterlyPriceInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxQuarterly,
+      499
+    );
+    const yearlyPriceInr = clampInt(
+      config.yearlyPriceInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxYearly,
+      1499
+    );
+    const addonMonthlyPriceInr = clampInt(
+      config.addonMonthlyPriceInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxMonthly,
+      29
+    );
+    const addonYearlyPriceInr = clampInt(
+      config.addonYearlyPriceInr,
+      0,
+      BLUEPRINT_LIMITS.priceMaxYearly,
+      799
+    );
+    const trialDays = clampInt(
+      config.trialDays,
+      BLUEPRINT_LIMITS.trialDaysMin,
+      BLUEPRINT_LIMITS.trialDaysMax,
+      3
+    );
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'appSettings', 'config'), {
       adminContactPhone: clampStr(
         config.adminContactPhone,
         BLUEPRINT_LIMITS.phoneMax
       ),
       upiId: clampStr(config.upiId, BLUEPRINT_LIMITS.upiMax),
-      monthlyPriceInr: clampInt(
-        config.monthlyPriceInr,
-        0,
-        BLUEPRINT_LIMITS.priceMaxMonthly,
-        199
-      ),
-      quarterlyPriceInr: clampInt(
-        config.quarterlyPriceInr,
-        0,
-        BLUEPRINT_LIMITS.priceMaxQuarterly,
-        499
-      ),
-      yearlyPriceInr: clampInt(
-        config.yearlyPriceInr,
-        0,
-        BLUEPRINT_LIMITS.priceMaxYearly,
-        1499
-      ),
-      addonMonthlyPriceInr: clampInt(
-        config.addonMonthlyPriceInr,
-        0,
-        BLUEPRINT_LIMITS.priceMaxMonthly,
-        99
-      ),
-      addonYearlyPriceInr: clampInt(
-        config.addonYearlyPriceInr,
-        0,
-        BLUEPRINT_LIMITS.priceMaxYearly,
-        799
-      ),
-      trialDays: clampInt(
-        config.trialDays,
-        BLUEPRINT_LIMITS.trialDaysMin,
-        BLUEPRINT_LIMITS.trialDaysMax,
-        3
-      ),
+      monthlyPriceInr,
+      quarterlyPriceInr,
+      yearlyPriceInr,
+      addonMonthlyPriceInr,
+      addonYearlyPriceInr,
+      trialDays,
       supportNote: clampStr(config.supportNote, BLUEPRINT_LIMITS.supportNoteMax),
       updatedAt: serverTimestamp(),
     });
+    batch.set(doc(db, 'publicSettings', 'pricing'), {
+      monthlyPriceInr,
+      quarterlyPriceInr,
+      yearlyPriceInr,
+      addonMonthlyPriceInr,
+      addonYearlyPriceInr,
+      trialDays,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

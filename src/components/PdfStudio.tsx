@@ -90,6 +90,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 }) => {
   const isTa = lang === 'ta';
   const inputRef = useRef<HTMLInputElement>(null);
+  const docsRef = useRef<PdfDocumentItem[]>(docs);
+  docsRef.current = docs;
   const [rangeTexts, setRangeTexts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -178,12 +180,30 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             const buf = await file.arrayBuffer();
             const bytes = new Uint8Array(buf);
             try {
-              const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
+              const id = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+              const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(
+                bytes,
+                undefined,
+                (updatedThumbs) => {
+                  const curDoc = docsRef.current.find((d) => d.id === id);
+                  const merged = updatedThumbs.map((ut) => {
+                    const prev = curDoc?.pages.find((p) => p.pageNumber === ut.pageNumber);
+                    return prev
+                      ? {
+                          ...ut,
+                          selected: prev.selected,
+                          rotation: prev.rotation,
+                          clean: prev.clean,
+                        }
+                      : ut;
+                  });
+                  onUpdateDocPages(id, merged);
+                }
+              );
               if (thumbs.length === 0) {
                 errors.push(formatPdfErr(new Error('PDF_INVALID_OR_CORRUPT'), file.name));
                 return;
               }
-              const id = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               setRangeTexts((prev) => ({
                 ...prev,
                 [id]: `1-${thumbs.length}`,
@@ -600,12 +620,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                         }`}
                       >
                         <div className="relative flex h-24 items-center justify-center overflow-hidden rounded bg-white border border-slate-100">
-                          <img
-                            src={pg.thumbnailUrl}
-                            alt={`Page ${pg.pageNumber}`}
-                            style={{ transform: `rotate(${pg.rotation}deg)` }}
-                            className="max-h-full max-w-full object-contain transition-transform"
-                          />
+                          {pg.thumbnailUrl ? (
+                            <img
+                              src={pg.thumbnailUrl}
+                              alt={`Page ${pg.pageNumber}`}
+                              style={{ transform: `rotate(${pg.rotation}deg)` }}
+                              className="max-h-full max-w-full object-contain transition-transform"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center bg-slate-100 animate-pulse text-xs font-bold text-slate-400">
+                              {pg.pageNumber}
+                            </div>
+                          )}
                           <div
                             className={`absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded border ${
                               pg.selected

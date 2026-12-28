@@ -286,6 +286,42 @@
         "updatedAt"
       ]
     },
+    "PublicPricing": {
+      "title": "PublicPricing",
+      "description": "Public non-PII plan pricing displayed on the main website landing page; mirrored atomically by Admin when saving AppConfig.",
+      "type": "object",
+      "properties": {
+        "monthlyPriceInr": {
+          "type": "integer"
+        },
+        "quarterlyPriceInr": {
+          "type": "integer"
+        },
+        "yearlyPriceInr": {
+          "type": "integer"
+        },
+        "addonMonthlyPriceInr": {
+          "type": "integer"
+        },
+        "addonYearlyPriceInr": {
+          "type": "integer"
+        },
+        "trialDays": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "monthlyPriceInr",
+        "quarterlyPriceInr",
+        "addonMonthlyPriceInr",
+        "trialDays",
+        "updatedAt"
+      ]
+    },
     "ShopPrintRates": {
       "title": "ShopPrintRates",
       "description": "Per-shop print pricing configuration in INR for auto-calculating customer bills.",
@@ -674,6 +710,10 @@
     "/appSettings/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
       "description": "Global manual subscription plan display config writable only by admin."
+    },
+    "/publicSettings/{configId}": {
+      "schema": { "$ref": "#/entities/PublicPricing" },
+      "description": "Public non-PII plan pricing mirrored by admin for the unauthenticated website main page."
     },
     "/shopRates/{uid}": {
       "schema": { "$ref": "#/entities/ShopPrintRates" },

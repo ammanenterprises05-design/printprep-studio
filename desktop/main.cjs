@@ -1259,8 +1259,8 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
       printprepView.webContents.focus();
     }
 
-    // Small settle delay lets React finish closing PrintModal & painting sheets before Win32 opens the print dialog
-    await new Promise((r) => setTimeout(r, 120));
+    // Brief settle lets React finish closing PrintModal & painting sheets before Win32 opens the print dialog
+    await new Promise((r) => setTimeout(r, 40));
     if (!printprepView || printprepView.webContents.isDestroyed()) {
       return { ok: false, error: 'WINDOW_NOT_READY' };
     }
@@ -1274,6 +1274,8 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
     const copies = Number.isFinite(rawCopies)
       ? Math.max(1, Math.min(50, Math.round(rawCopies)))
       : 1;
+    const hasLandscape = typeof opts.landscape === 'boolean';
+    const landscape = hasLandscape ? opts.landscape : undefined;
 
     // Many Windows auto-duplex drivers (Pantum, HP, Canon, Epson) ignore Chromium's silent duplexMode
     // unless the Windows PrintConfiguration matches. Switch it temporarily for this job and restore after spooling.
@@ -1306,6 +1308,9 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
     if (pageSize) {
       printOptions.pageSize = pageSize;
     }
+    if (hasLandscape) {
+      printOptions.landscape = landscape;
+    }
     if (duplexMode) {
       printOptions.duplexMode = duplexMode;
     }
@@ -1314,7 +1319,7 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
 
     // Retry once with minimal options if driver rejected an optional parameter on first call
     if (!result.ok && result.error !== 'CANCELLED') {
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 80));
       if (!printprepView || printprepView.webContents.isDestroyed()) {
         return { ok: false, error: 'WINDOW_NOT_READY' };
       }
@@ -1332,6 +1337,9 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
       if (pageSize) {
         fallbackOpts.pageSize = pageSize;
       }
+      if (hasLandscape) {
+        fallbackOpts.landscape = landscape;
+      }
       if (duplexMode) {
         fallbackOpts.duplexMode = duplexMode;
       }
@@ -1348,7 +1356,7 @@ ipcMain.handle('printprep:print-to-device', async (_event, opts = {}) => {
   } finally {
     if (needsDuplexRestore && deviceName && previousWinDuplex) {
       // Allow Windows spooler to latch this job's DEVMODE before restoring the printer's previous duplex setting
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 800));
       await setWindowsDuplexMode(deviceName, previousWinDuplex);
     }
     printCallInProgress = false;
@@ -1717,6 +1725,11 @@ ipcMain.handle('printprep:retry-app-url', () => {
   loadPrintPrepUrl(currentAppUrl);
   return currentAppUrl;
 });
+
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
 app.whenReady().then(() => {
   createMainWindow();

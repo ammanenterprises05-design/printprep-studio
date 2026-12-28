@@ -65,7 +65,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const trialDays = Math.max(1, config.trialDays || 3);
   const monthlyPrice = config.monthlyPriceInr || 199;
   const quarterlyPrice = config.quarterlyPriceInr || 499;
-  const addonMonthlyPrice = config.addonMonthlyPriceInr ?? 99;
+  const addonMonthlyPrice = config.addonMonthlyPriceInr ?? 29;
 
   const extraPcCount = Math.max(0, selectedPcCount - 1);
   const totalAddonMonthly = monthlyPrice + extraPcCount * addonMonthlyPrice;

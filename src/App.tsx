@@ -68,6 +68,7 @@ import {
   getLocalDayKey,
   getLocalMonthKey,
   getOrClaimDistributorAccount,
+  getPublicPricing,
   getShopRates,
   isOfflineFirestoreError,
   listShopEarningsByMonth,
@@ -262,6 +263,19 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [shopAccount, setShopAccount] = useState<ShopAccount | null>(null);
   const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
+  useEffect(() => {
+    let active = true;
+    void getPublicPricing().then((pricing) => {
+      if (!active || !pricing) return;
+      setAppConfig((prev) => ({
+        ...prev,
+        ...pricing,
+      }));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [shopRates, setShopRates] = useState<ShopPrintRates>(() => ({
     shopUid: '',
     ...DEFAULT_SHOP_RATES,
@@ -998,6 +1012,9 @@ export default function App() {
     const unsubStart = bridge.onIncomingDownloadStart?.((info) => {
       if (!info?.name) return;
       showIntakeNotice(`WhatsApp ↓ ${info.name}...`);
+      if (/\.pdf$/i.test(info.name)) {
+        setMode('pdf');
+      }
     });
 
     const unsubFile = bridge.onIncomingFile((incoming) => {
@@ -1031,8 +1048,14 @@ export default function App() {
         pendingQueue.push({ file, source: incoming.source || 'WhatsApp Desktop' });
         if (flushTimer !== null) {
           window.clearTimeout(flushTimer);
+          flushTimer = null;
         }
-        flushTimer = window.setTimeout(flushPendingQueue, 40);
+        if (!flushing && pendingQueue.length === 1) {
+          // Open single WhatsApp drops immediately with zero debounce lag
+          flushPendingQueue();
+        } else {
+          flushTimer = window.setTimeout(flushPendingQueue, 10);
+        }
       } catch {
         // Ignore malformed IPC payload
       }
@@ -1200,7 +1223,7 @@ export default function App() {
         if (!cancelled) setBuilding(false);
       }
     };
-    const timer = setTimeout(run, 80);
+    const timer = setTimeout(run, 15);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -1642,6 +1665,9 @@ export default function App() {
               color: desktopPrint.color,
               copies: 1,
               ...(desktopPrint.pageSize ? { pageSize: desktopPrint.pageSize } : {}),
+              ...(typeof desktopPrint.landscape === 'boolean'
+                ? { landscape: desktopPrint.landscape }
+                : {}),
               duplexMode: desktopPrint.duplexMode,
             });
             if (cleaned || printJobSeqRef.current !== jobId) return;
@@ -2339,11 +2365,13 @@ export default function App() {
 
       // Generic photos (including WhatsApp downloads) always land in Multi Photo first.
       // Shop owners can tap "Use as ID Card" when 2 photos are present, or "Move to Multi Photo" from ID Card.
-      const plainPhotoCandidates: Array<{ file: File; dataUrl: string }> = [];
-      for (const item of classified.photoFiles) {
-        const dataUrl = await readFileAsDataUrl(item.file);
-        plainPhotoCandidates.push({ file: item.file, dataUrl });
-      }
+      const plainPhotoCandidates: Array<{ file: File; dataUrl: string }> =
+        await Promise.all(
+          classified.photoFiles.map(async (item) => ({
+            file: item.file,
+            dataUrl: await readFileAsDataUrl(item.file),
+          }))
+        );
 
       const idQueue: Array<{ file: File; preloadedDataUrl?: string }> =
         classified.idCardFiles.map((f) => ({ file: f.file }));
@@ -2448,27 +2476,53 @@ export default function App() {
       }
 
       if (classified.pdfFiles.length > 0) {
+        if (!firstMode) {
+          firstMode = 'pdf';
+          setMode('pdf');
+        }
         const PDF_CONCURRENCY = 4;
         for (let i = 0; i < classified.pdfFiles.length; i += PDF_CONCURRENCY) {
           const chunk = classified.pdfFiles.slice(i, i + PDF_CONCURRENCY);
           await Promise.all(
             chunk.map(async (item) => {
               const bytes = new Uint8Array(await item.file.arrayBuffer());
+              const docId = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               try {
-                const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(bytes);
+                const { thumbs, hasDigitalSignature } = await loadPdfWithSignatureInfo(
+                  bytes,
+                  undefined,
+                  (updatedThumbs) => {
+                    setPdfDocs((prev) =>
+                      prev.map((d) =>
+                        d.id === docId
+                          ? {
+                              ...d,
+                              pages: updatedThumbs.map((ut) => {
+                                const cur = d.pages.find((p) => p.pageNumber === ut.pageNumber);
+                                return cur
+                                  ? {
+                                      ...ut,
+                                      selected: cur.selected,
+                                      rotation: cur.rotation,
+                                      clean: cur.clean,
+                                    }
+                                  : ut;
+                              }),
+                            }
+                          : d
+                      )
+                    );
+                  }
+                );
                 const doc: PdfDocumentItem = {
-                  id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  id: docId,
                   fileName: item.file.name,
                   bytes,
                   pages: thumbs,
                   hasDigitalSignature,
                 };
-                // Show each PDF the instant it finishes instead of waiting for all PDFs
+                // Show each PDF the instant Page 1 renders instead of waiting for all pages
                 setPdfDocs((prev) => [...prev, doc]);
-                if (!firstMode) {
-                  firstMode = 'pdf';
-                  setMode('pdf');
-                }
               } catch (err) {
                 const code = err instanceof Error ? err.message : '';
                 if (code === 'PDF_PASSWORD_PROTECTED') {
@@ -2541,25 +2595,26 @@ export default function App() {
       }
 
       if (plainPhotoCandidates.length > 0) {
-        const addedPhotos: PhotoItem[] = [];
-        for (const item of plainPhotoCandidates) {
-          const dataUrl = item.dataUrl;
-          const img = await loadImageElement(dataUrl);
-          const transform: ImageTransform = {
-            ...DEFAULT_TRANSFORM,
-          };
-          const preview = await renderTransformedImage(dataUrl, transform, 1400);
-          addedPhotos.push({
-            id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            fileName: item.file.name,
-            sourceDataUrl: dataUrl,
-            naturalWidth: img.width,
-            naturalHeight: img.height,
-            transform,
-            croppedPreviewUrl: preview,
-            copies: 1,
-          });
-        }
+        const addedPhotos: PhotoItem[] = await Promise.all(
+          plainPhotoCandidates.map(async (item) => {
+            const dataUrl = item.dataUrl;
+            const img = await loadImageElement(dataUrl);
+            const transform: ImageTransform = {
+              ...DEFAULT_TRANSFORM,
+            };
+            const preview = await renderTransformedImage(dataUrl, transform, 1400);
+            return {
+              id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              fileName: item.file.name,
+              sourceDataUrl: dataUrl,
+              naturalWidth: img.width,
+              naturalHeight: img.height,
+              transform,
+              croppedPreviewUrl: preview,
+              copies: 1,
+            };
+          })
+        );
         if (addedPhotos.length > 0) {
           setPhotos((prev) => {
             const next = [...prev, ...addedPhotos];
@@ -3370,7 +3425,7 @@ export default function App() {
     const addonPhone =
       (appConfig.adminContactPhone || '9361074947').replace(/\D/g, '').slice(-10) ||
       '9361074947';
-    const addonPriceMo = appConfig.addonMonthlyPriceInr || 99;
+    const addonPriceMo = appConfig.addonMonthlyPriceInr ?? 29;
     const addonWaUrl = `https://wa.me/91${addonPhone}?text=${encodeURIComponent(
       lang === 'ta'
         ? `வணக்கம், ${shopAccount.shopName || 'Shop'} (${shopAccount.email}) கணக்கில் கூடுதல் PC Add-On (+₹${addonPriceMo}/PC) சேர்க்க வேண்டும்.`

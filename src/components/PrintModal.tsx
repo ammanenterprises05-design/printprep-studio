@@ -73,6 +73,49 @@ async function createBlankSheetMatching(
   };
 }
 
+async function fitSheetToOrientation(
+  sheet: PreparedA4Sheet,
+  targetOrientation: 'portrait' | 'landscape'
+): Promise<PreparedA4Sheet> {
+  if (sheet.orientation === targetOrientation) return sheet;
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = sheet.dataUrl;
+  });
+  const srcW = Math.max(16, img.naturalWidth || img.width || 1240);
+  const srcH = Math.max(16, img.naturalHeight || img.height || 1754);
+  const longSide = Math.max(srcW, srcH);
+  const shortSide = Math.min(srcW, srcH);
+  const outW = targetOrientation === 'landscape' ? longSide : shortSide;
+  const outH = targetOrientation === 'landscape' ? shortSide : longSide;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    const scale = Math.min(outW / srcW, outH / srcH);
+    const dw = srcW * scale;
+    const dh = srcH * scale;
+    const dx = (outW - dw) / 2;
+    const dy = (outH - dh) / 2;
+    ctx.drawImage(img, dx, dy, dw, dh);
+  }
+  return {
+    ...sheet,
+    orientation: targetOrientation,
+    dataUrl: sheet.dataUrl.startsWith('data:image/png')
+      ? canvas.toDataURL('image/png')
+      : canvas.toDataURL('image/jpeg', 0.97),
+  };
+}
+
 export interface PrintEarningSubmission {
   amountInr: number;
   colorMode: 'color' | 'bw';
@@ -84,7 +127,8 @@ export interface DesktopDirectPrintTarget {
   deviceName: string;
   color: boolean;
   pageSize?: string;
-  duplexMode: 'simplex' | 'longEdge';
+  landscape?: boolean;
+  duplexMode: 'simplex' | 'longEdge' | 'shortEdge';
 }
 
 interface PrintModalProps {
@@ -138,6 +182,12 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   const [colorMode, setColorMode] = useState<'color' | 'bw'>(initialColorMode);
   const [sidesOverride, setSidesOverride] = useState<'single' | 'double' | undefined>(
     showSidesToggle ? initialSides ?? 'single' : initialSides
+  );
+  const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>(() =>
+    sheets[0]?.orientation === 'landscape' ? 'landscape' : 'portrait'
+  );
+  const [duplexFlip, setDuplexFlip] = useState<'longEdge' | 'shortEdge'>(() =>
+    sheets[0]?.orientation === 'landscape' ? 'shortEdge' : 'longEdge'
   );
   const [printCopies, setPrintCopies] = useState<number>(requestedCopies);
   const [autoClearAfterPrint, setAutoClearAfterPrint] = useState<boolean>(true);
@@ -249,16 +299,24 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     setManualBillOverride(null);
   };
 
+  const handleSelectOrientation = (next: 'portrait' | 'landscape') => {
+    setPrintOrientation(next);
+    setDuplexFlip(next === 'landscape' ? 'shortEdge' : 'longEdge');
+  };
+
   const handlePrintClick = async (forceManualDialog = false) => {
     if (sheets.length === 0) return;
     setBusyAction(forceManualDialog ? 'manual' : 'print');
     try {
-      const baseProcessed = await prepareSheetsForPrint(sheets, {
+      const preparedBase = await prepareSheetsForPrint(sheets, {
         colorMode,
         marginMm: 0,
         pageIndices: allIndices,
         copies: 1,
       });
+      const baseProcessed = await Promise.all(
+        preparedBase.map((s) => fitSheetToOrientation(s, printOrientation))
+      );
 
       let processed = baseProcessed;
       if (baseProcessed.length > 0 && (sidesOverride === 'double' || printCopies > 1)) {
@@ -318,7 +376,8 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             deviceName: selectedPrinter,
             color: colorMode === 'color',
             pageSize: resolvedPaperSize,
-            duplexMode: wantDouble ? 'longEdge' : 'simplex',
+            landscape: printOrientation === 'landscape',
+            duplexMode: wantDouble ? duplexFlip : 'simplex',
           }
         : undefined;
 
@@ -344,12 +403,15 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     if (sheets.length === 0) return;
     setBusyAction('pdf');
     try {
-      const processed = await prepareSheetsForPrint(sheets, {
+      const rawProcessed = await prepareSheetsForPrint(sheets, {
         colorMode,
         marginMm: 0,
         pageIndices: allIndices,
         copies: printCopies,
       });
+      const processed = await Promise.all(
+        rawProcessed.map((s) => fitSheetToOrientation(s, printOrientation))
+      );
       await onDownloadConfiguredPdf(processed);
     } finally {
       setBusyAction(null);
@@ -581,6 +643,49 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             </div>
           </div>
 
+          {/* Portrait vs Landscape Orientation Toggle */}
+          <div>
+            <label className="mb-2 block text-xs font-bold text-slate-700">
+              {isTa ? 'பக்கத் திசை (Orientation)' : 'Page Orientation'}
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleSelectOrientation('portrait')}
+                className={`flex items-center justify-center gap-2 rounded-xl border-2 px-3 py-2.5 text-xs font-bold transition-all ${
+                  printOrientation === 'portrait'
+                    ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-4 w-3 rounded-[2px] border-2 ${
+                    printOrientation === 'portrait' ? 'border-white' : 'border-slate-500'
+                  }`}
+                />
+                <span>{isTa ? 'Portrait (நேராக)' : 'Portrait'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectOrientation('landscape')}
+                className={`flex items-center justify-center gap-2 rounded-xl border-2 px-3 py-2.5 text-xs font-bold transition-all ${
+                  printOrientation === 'landscape'
+                    ? 'border-blue-700 bg-blue-700 text-white shadow-sm shadow-blue-700/20'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-3 w-4 rounded-[2px] border-2 ${
+                    printOrientation === 'landscape' ? 'border-white' : 'border-slate-500'
+                  }`}
+                />
+                <span>{isTa ? 'Landscape (அகலமாக)' : 'Landscape'}</span>
+              </button>
+            </div>
+          </div>
+
           {/* Optional Single-Side vs Double-Side Toggle (for billing) */}
           {showSidesToggle && (
             <div>
@@ -612,25 +717,63 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 </button>
               </div>
               {sidesOverride === 'double' && (
-                <p
-                  className={`mt-1.5 text-[11px] font-semibold ${
-                    selectedPrinter && !supportsDuplex
-                      ? 'text-amber-700'
-                      : 'text-indigo-700'
-                  }`}
-                >
-                  {selectedPrinter && supportsDuplex
-                    ? isTa
-                      ? 'Auto Front & Back (நேரடி டூப்ளக்ஸ்) — தானாகவே முன் & பின் பிரிண்ட் ஆகும்!'
-                      : 'Auto Front & Back (Direct Duplex) — will print both sides automatically.'
-                    : selectedPrinter && !supportsDuplex
-                    ? isTa
-                      ? 'தானாக Front & Back வர Windows App v1.3.9 அப்டேட் தேவை. இப்போது Manual Windows Print விண்டோ திறக்கும் — அதில் Two-sided ON செய்யவும்.'
-                      : 'Automatic Front & Back needs Windows App v1.3.9. Opening manual Windows Print dialog — turn on Two-sided there.'
-                    : isTa
-                    ? 'Double-Side விலை கணக்கிடப்படும். Windows Print விண்டோவில் Two-sided ON செய்யவும்.'
-                    : 'Double-side rate applied. Select Two-sided in Windows Print dialog.'}
-                </p>
+                <div className="mt-2.5 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/55 p-3">
+                  <div className="text-[11px] font-bold text-indigo-900">
+                    {isTa ? 'திருப்பும் திசை (Duplex Flip)' : 'Flip Direction (Duplex Binding)'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDuplexFlip('longEdge')}
+                      className={`rounded-lg border-2 px-2.5 py-2 text-[11px] font-bold transition-all ${
+                        duplexFlip === 'longEdge'
+                          ? 'border-indigo-700 bg-indigo-700 text-white shadow-sm'
+                          : 'border-indigo-200 bg-white text-indigo-900 hover:bg-indigo-50'
+                      }`}
+                    >
+                      {isTa ? 'Flip on Long Edge' : 'Flip on Long Edge'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDuplexFlip('shortEdge')}
+                      className={`rounded-lg border-2 px-2.5 py-2 text-[11px] font-bold transition-all ${
+                        duplexFlip === 'shortEdge'
+                          ? 'border-indigo-700 bg-indigo-700 text-white shadow-sm'
+                          : 'border-indigo-200 bg-white text-indigo-900 hover:bg-indigo-50'
+                      }`}
+                    >
+                      {isTa ? 'Flip on Short Edge' : 'Flip on Short Edge'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-medium text-indigo-800">
+                    {duplexFlip === 'longEdge'
+                      ? isTa
+                        ? 'புத்தகம் போல் பக்கவாட்டில் திருப்பும் (நேரான / Portrait PDF-க்கு சிறந்தது).'
+                        : 'Book-style side flip (best for portrait PDFs).'
+                      : isTa
+                      ? 'மேலே/கீழே திருப்பும் (அகலமான / Landscape & 2-up PDF-க்கு சிறந்தது).'
+                      : 'Top-edge flip (best for landscape & 2-up PDFs).'}
+                  </p>
+                  <p
+                    className={`text-[11px] font-semibold ${
+                      selectedPrinter && !supportsDuplex
+                        ? 'text-amber-700'
+                        : 'text-indigo-700'
+                    }`}
+                  >
+                    {selectedPrinter && supportsDuplex
+                      ? isTa
+                        ? 'Auto Front & Back (நேரடி டூப்ளக்ஸ்) — தானாகவே முன் & பின் பிரிண்ட் ஆகும்!'
+                        : 'Auto Front & Back (Direct Duplex) — will print both sides automatically.'
+                      : selectedPrinter && !supportsDuplex
+                      ? isTa
+                        ? 'தானாக Front & Back வர Windows App v1.3.9 அப்டேட் தேவை. இப்போது Manual Windows Print விண்டோ திறக்கும் — அதில் Two-sided ON செய்யவும்.'
+                        : 'Automatic Front & Back needs Windows App v1.3.9. Opening manual Windows Print dialog — turn on Two-sided there.'
+                      : isTa
+                      ? 'Double-Side விலை கணக்கிடப்படும். Windows Print விண்டோவில் Two-sided ON செய்யவும்.'
+                      : 'Double-side rate applied. Select Two-sided in Windows Print dialog.'}
+                  </p>
+                </div>
               )}
             </div>
           )}
