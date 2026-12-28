@@ -5,12 +5,22 @@ export interface DesktopIncomingFile {
   bytesBase64?: string;
   lastModified?: number;
   source?: string;
+  customerName?: string;
 }
 
 export interface DesktopDownloadStartEvent {
   name: string;
   totalBytes?: number;
   source?: string;
+  customerName?: string;
+}
+
+export interface DesktopGrabChatResult {
+  ok: boolean;
+  chatName?: string;
+  docsTriggered?: number;
+  imagesGrabbed?: number;
+  reason?: string;
 }
 
 export interface DesktopPrinterInfo {
@@ -91,6 +101,8 @@ export interface PrintPrepDesktopBridge {
     payload: DesktopWordFilePayload
   ) => Promise<DesktopPdfOpenResult>;
   getDownloadsPath: () => Promise<string>;
+  grabWhatsAppChatFiles?: () => Promise<DesktopGrabChatResult>;
+  setWhatsAppAutoGrab?: (enabled: boolean) => Promise<boolean>;
   getAppUrl?: () => Promise<string>;
   saveAndLoadAppUrl?: (url: string) => Promise<string | null>;
   retryAppUrl?: () => Promise<string>;

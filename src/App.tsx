@@ -8,6 +8,7 @@ import {
   Check,
   ClipboardPaste,
   CreditCard,
+  Download,
   FileSpreadsheet,
   FileText,
   FolderCheck,
@@ -16,6 +17,7 @@ import {
   IndianRupee,
   KeyRound,
   Languages,
+  Loader2,
   LogOut,
   MapPin,
   MessageCircle,
@@ -25,9 +27,11 @@ import {
   QrCode,
   Shield,
   Store,
+  Trash2,
   Upload,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_TRANSFORM,
@@ -367,6 +371,32 @@ export default function App() {
     return isDesktop || params.get('studio') === '1' || params.get('login') === '1';
   });
   const [desktopWaVisible, setDesktopWaVisible] = useState<boolean>(true);
+  const [waQueueMode, setWaQueueMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('printprep_wa_queue_mode') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const waQueueModeRef = useRef<boolean>(waQueueMode);
+  waQueueModeRef.current = waQueueMode;
+
+  const [waAutoGrab, setWaAutoGrab] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('printprep_wa_auto_grab') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [waGrabBusy, setWaGrabBusy] = useState<boolean>(false);
+  const [waQueueItems, setWaQueueItems] = useState<
+    Array<{
+      id: string;
+      customerName: string;
+      files: File[];
+      receivedAtMs: number;
+    }>
+  >([]);
 
   // 1. ID Card State
   const [idFront, setIdFront] = useState<IdCardSide | null>(null);
@@ -1011,8 +1041,9 @@ export default function App() {
 
     const unsubStart = bridge.onIncomingDownloadStart?.((info) => {
       if (!info?.name) return;
-      showIntakeNotice(`WhatsApp ↓ ${info.name}...`);
-      if (/\.pdf$/i.test(info.name)) {
+      const who = info.customerName ? `${info.customerName} ↓ ` : 'WhatsApp ↓ ';
+      showIntakeNotice(`${who}${info.name}...`);
+      if (/\.pdf$/i.test(info.name) && !waQueueModeRef.current) {
         setMode('pdf');
       }
     });
@@ -1045,7 +1076,53 @@ export default function App() {
           type: inferredMime,
           lastModified: incoming.lastModified || Date.now(),
         });
-        pendingQueue.push({ file, source: incoming.source || 'WhatsApp Desktop' });
+        const customerName =
+          (incoming.customerName || '').trim() ||
+          (incoming.source?.startsWith('WhatsApp: ')
+            ? incoming.source.replace(/^WhatsApp:\s*/, '').trim()
+            : '') ||
+          'WhatsApp Customer';
+
+        if (waQueueModeRef.current) {
+          playNewJobChime();
+          setWaQueueItems((prev) => {
+            const norm = customerName.toLowerCase();
+            const existingIdx = prev.findIndex(
+              (item) => item.customerName.toLowerCase() === norm
+            );
+            if (existingIdx >= 0) {
+              const target = prev[existingIdx];
+              const alreadyHas = target.files.some(
+                (f) => f.name === file.name && f.size === file.size
+              );
+              const nextFiles = alreadyHas ? target.files : [...target.files, file];
+              const updated = {
+                ...target,
+                files: nextFiles,
+                receivedAtMs: Date.now(),
+              };
+              const copy = [...prev];
+              copy[existingIdx] = updated;
+              return copy;
+            }
+            return [
+              {
+                id: `waq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                customerName,
+                files: [file],
+                receivedAtMs: Date.now(),
+              },
+              ...prev,
+            ].slice(0, 20);
+          });
+          showIntakeNotice(`${customerName}: ${file.name} (${lang === 'ta' ? 'வரிசை' : 'Queued'})`);
+          return;
+        }
+
+        pendingQueue.push({
+          file,
+          source: incoming.source || `WhatsApp: ${customerName}`,
+        });
         if (flushTimer !== null) {
           window.clearTimeout(flushTimer);
           flushTimer = null;
@@ -1069,6 +1146,123 @@ export default function App() {
       unsubFile();
     };
   }, [customerRouteParams, authReady, authUser?.uid, onboardingReady, access.allowed]);
+
+  // Keep desktop main-process Auto-Grab watcher synced with this shop PC's toggle
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    const bridge = window.printprepDesktop;
+    if (typeof bridge?.setWhatsAppAutoGrab !== 'function') return;
+    void bridge.setWhatsAppAutoGrab(waAutoGrab).catch(() => {});
+  }, [isDesktopApp, waAutoGrab]);
+
+  const handleToggleWaQueueMode = () => {
+    setWaQueueMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('printprep_wa_queue_mode', next ? '1' : '0');
+      } catch {
+        // Storage unavailable
+      }
+      showIntakeNotice(
+        lang === 'ta'
+          ? next
+            ? 'WhatsApp கஸ்டமர் வரிசை: ON'
+            : 'WhatsApp கஸ்டமர் வரிசை: OFF (நேரடியாகத் திறக்கும்)'
+          : next
+          ? 'WhatsApp Customer Queue: ON'
+          : 'WhatsApp Customer Queue: OFF (Direct Open)'
+      );
+      return next;
+    });
+  };
+
+  const handleToggleWaAutoGrab = () => {
+    const bridge = window.printprepDesktop;
+    if (typeof bridge?.setWhatsAppAutoGrab !== 'function') {
+      showIntakeNotice(
+        lang === 'ta'
+          ? 'Auto-Grab வசதிக்கு புதிய Windows .exe v1.4.3 இன்ஸ்டால் செய்யவும்.'
+          : 'Install Windows .exe v1.4.3 to use Auto-Grab.'
+      );
+      return;
+    }
+    setWaAutoGrab((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('printprep_wa_auto_grab', next ? '1' : '0');
+      } catch {
+        // Storage unavailable
+      }
+      showIntakeNotice(
+        lang === 'ta'
+          ? next
+            ? 'WhatsApp Auto-Grab: ON (சேட் திறந்தால் ஃபைல்கள் வரும்)'
+            : 'WhatsApp Auto-Grab: OFF'
+          : next
+          ? 'WhatsApp Auto-Grab: ON'
+          : 'WhatsApp Auto-Grab: OFF'
+      );
+      return next;
+    });
+  };
+
+  const handleGrabWaChatFiles = async () => {
+    const bridge = window.printprepDesktop;
+    if (typeof bridge?.grabWhatsAppChatFiles !== 'function') {
+      showIntakeNotice(
+        lang === 'ta'
+          ? 'Grab Chat Files வசதிக்கு புதிய Windows .exe v1.4.3 இன்ஸ்டால் செய்யவும்.'
+          : 'Install Windows .exe v1.4.3 to use Grab Chat Files.'
+      );
+      return;
+    }
+    setWaGrabBusy(true);
+    try {
+      const res = await bridge.grabWhatsAppChatFiles();
+      if (!res?.ok) {
+        const msg =
+          res?.reason === 'NO_CHAT_OPEN'
+            ? lang === 'ta'
+              ? 'முதலில் WhatsApp-ல் ஒரு கஸ்டமர் சேட்டைத் திறக்கவும்.'
+              : 'Open a customer chat in WhatsApp first.'
+            : lang === 'ta'
+            ? 'சேட் ஃபைல்களை எடுக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.'
+            : 'Could not grab chat files. Please try again.';
+        showIntakeNotice(msg);
+        return;
+      }
+      const total = (res.docsTriggered || 0) + (res.imagesGrabbed || 0);
+      const who = res.chatName || 'WhatsApp';
+      showIntakeNotice(
+        total > 0
+          ? lang === 'ta'
+            ? `${who}: ${total} ஃபைல்கள் எடுக்கப்படுகின்றன!`
+            : `${who}: Grabbing ${total} file(s)!`
+          : lang === 'ta'
+          ? `${who}: புதிய ஃபைல்கள் எதுவும் கிடைக்கவில்லை.`
+          : `${who}: No downloadable files found in recent messages.`
+      );
+    } catch {
+      showIntakeNotice(
+        lang === 'ta'
+          ? 'WhatsApp சேட் இணைப்பு பிழை.'
+          : 'Could not connect to WhatsApp chat.'
+      );
+    } finally {
+      setWaGrabBusy(false);
+    }
+  };
+
+  const handleOpenWaQueueCard = async (cardId: string) => {
+    const card = waQueueItems.find((item) => item.id === cardId);
+    if (!card) return;
+    setWaQueueItems((prev) => prev.filter((item) => item.id !== cardId));
+    await handleUploadMixedFiles(card.files, `WhatsApp: ${card.customerName}`);
+  };
+
+  const handleDismissWaQueueCard = (cardId: string) => {
+    setWaQueueItems((prev) => prev.filter((item) => item.id !== cardId));
+  };
 
   // Global Ctrl+V Paste listener anywhere inside Shop Studio (works with WhatsApp Web Copy Image / Files)
   useEffect(() => {
@@ -4017,9 +4211,137 @@ export default function App() {
                       <BookOpen className="h-3.5 w-3.5" />
                       <span>{t.navGuide}</span>
                     </button>
+                    {isDesktopApp && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-300/35 bg-slate-950/35 p-1">
+                        <button
+                          type="button"
+                          disabled={waGrabBusy}
+                          onClick={() => void handleGrabWaChatFiles()}
+                          className="btn-3d btn-3d-emerald inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap disabled:opacity-60"
+                          title={
+                            lang === 'ta'
+                              ? 'திறந்துள்ள WhatsApp சேட்டின் கடைசி ஃபைல்களை ஒரே கிளிக்கில் எடு'
+                              : 'Grab all latest attachments from the open WhatsApp chat'
+                          }
+                        >
+                          {waGrabBusy ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Download className="h-3 w-3" />
+                          )}
+                          <span>{lang === 'ta' ? 'சேட் ஃபைல்கள்' : 'Grab Chat Files'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleWaQueueMode}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                            waQueueMode
+                              ? 'bg-sky-500 text-white shadow-xs'
+                              : 'bg-white/10 text-blue-100 hover:bg-white/20'
+                          }`}
+                          title={
+                            lang === 'ta'
+                              ? 'ON செய்தால் ஒவ்வொரு கஸ்டமர் ஃபைல்களும் பெயருடன் தனித்தனி வரிசையாக வரும்'
+                              : 'When ON, incoming WhatsApp files are grouped by customer name in a queue'
+                          }
+                        >
+                          <Users className="h-3 w-3" />
+                          <span>
+                            {lang === 'ta'
+                              ? `வரிசை: ${waQueueMode ? 'ON' : 'OFF'}`
+                              : `Queue: ${waQueueMode ? 'ON' : 'OFF'}`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleWaAutoGrab}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                            waAutoGrab
+                              ? 'bg-amber-400 text-slate-950 shadow-xs'
+                              : 'bg-white/10 text-blue-100 hover:bg-white/20'
+                          }`}
+                          title={
+                            lang === 'ta'
+                              ? 'ON செய்தால் WhatsApp சேட் திறந்த உடனே புதிய ஃபைல்கள் தானாக உள்ளே வரும்'
+                              : 'When ON, opening a WhatsApp chat auto-grabs recent customer attachments'
+                          }
+                        >
+                          <Zap className="h-3 w-3" />
+                          <span>
+                            {lang === 'ta'
+                              ? `ஆட்டோ: ${waAutoGrab ? 'ON' : 'OFF'}`
+                              : `Auto: ${waAutoGrab ? 'ON' : 'OFF'}`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </section>
+
+              {/* WhatsApp Customer Queue Strip (grouped by customer name when Queue Mode is ON) */}
+              {waQueueItems.length > 0 && (
+                <section className="card-3d rounded-2xl border-emerald-200 border-b-emerald-500 bg-gradient-to-r from-emerald-50/90 via-white to-sky-50/80 px-4 py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-900">
+                      <MessageCircle className="h-4 w-4 text-emerald-600" />
+                      <span>
+                        {lang === 'ta'
+                          ? `WhatsApp கஸ்டமர் வரிசை (${waQueueItems.length})`
+                          : `WhatsApp Customer Queue (${waQueueItems.length})`}
+                      </span>
+                    </div>
+                    {waQueueItems.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setWaQueueItems([])}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>{lang === 'ta' ? 'அனைத்தையும் அழி' : 'Clear All'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {waQueueItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 shadow-2xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenWaQueueCard(item.id)}
+                          className="flex items-center gap-2 text-left hover:opacity-80"
+                        >
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-xs font-black text-emerald-800">
+                            {item.customerName.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="max-w-[140px] truncate text-xs font-bold text-slate-900">
+                              {item.customerName}
+                            </div>
+                            <div className="font-mono-tabular text-[10px] font-semibold text-emerald-700">
+                              {item.files.length} {item.files.length === 1 ? 'file' : 'files'} ·{' '}
+                              {new Date(item.receivedAtMs).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDismissWaQueueCard(item.id)}
+                          className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          aria-label="Remove customer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {/* Live QR Customer Inbox */}
               {shopAccount?.deskCode && (

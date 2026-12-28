@@ -59,6 +59,21 @@ let lastAppliedWaZoom = 0;
 const WA_TARGET_VIRTUAL_WIDTH = 880;
 let currentAppUrl = FALLBACK_DEFAULT_URL;
 let isShowingConnectPage = false;
+let lastWaChatName = 'WhatsApp Chat';
+let waAutoGrabEnabled = false;
+let waAutoGrabTimer = null;
+let waAutoGrabLastChatKey = '';
+let waGrabInProgress = false;
+const waGrabbedMsgIds = new Set();
+
+function rememberWaMsgId(id) {
+  if (!id) return;
+  waGrabbedMsgIds.add(id);
+  if (waGrabbedMsgIds.size > 600) {
+    const first = waGrabbedMsgIds.values().next().value;
+    if (first) waGrabbedMsgIds.delete(first);
+  }
+}
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'config.json');
@@ -525,11 +540,19 @@ function createMainWindow() {
 
     const baseName = path.basename(savePath);
     const isSupported = SUPPORTED_EXT_RE.test(baseName);
+    const capturedChatName = lastWaChatName || 'WhatsApp Chat';
+
+    // Refresh active chat name in the background for subsequent downloads
+    void readActiveWhatsAppChatName().then((name) => {
+      if (name) lastWaChatName = name;
+    });
+
     if (isSupported && printprepView && !printprepView.webContents.isDestroyed()) {
       printprepView.webContents.send('printprep:incoming-download-start', {
         name: baseName,
         totalBytes: item.getTotalBytes() || 0,
-        source: 'WhatsApp Desktop',
+        source: `WhatsApp: ${capturedChatName}`,
+        customerName: capturedChatName,
       });
     }
 
@@ -541,12 +564,14 @@ function createMainWindow() {
         if (buffer.byteLength <= 0 || buffer.byteLength > MAX_BRIDGE_BYTES) return;
         if (printprepView && !printprepView.webContents.isDestroyed()) {
           const rawBytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+          const resolvedChat = lastWaChatName || capturedChatName;
           printprepView.webContents.send('printprep:incoming-file', {
             name: baseName,
             mimeType: inferMimeType(savePath, item.getMimeType()),
             bytes: rawBytes,
             lastModified: Date.now(),
-            source: 'WhatsApp Desktop',
+            source: `WhatsApp: ${resolvedChat}`,
+            customerName: resolvedChat,
           });
         }
       } catch {
@@ -1712,6 +1737,261 @@ ipcMain.handle('printprep:open-pdf-external', async (_event, payload) => {
   }
 });
 
+async function readActiveWhatsAppChatName() {
+  if (!whatsappView || whatsappView.webContents.isDestroyed()) return '';
+  try {
+    const name = await whatsappView.webContents.executeJavaScript(`
+      (() => {
+        const main = document.querySelector('#main');
+        if (!main) return '';
+        const header = main.querySelector('header');
+        if (!header) return '';
+        const el =
+          header.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
+          header.querySelector('span[dir="auto"][title]') ||
+          header.querySelector('span[title]') ||
+          header.querySelector('span[dir="auto"]');
+        const raw = (el?.getAttribute('title') || el?.textContent || '').trim();
+        return raw.slice(0, 60);
+      })()
+    `);
+    return typeof name === 'string' ? name.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
+  if (waGrabInProgress) return { ok: false, reason: 'BUSY' };
+  if (!whatsappView || whatsappView.webContents.isDestroyed()) {
+    return { ok: false, reason: 'WA_NOT_READY' };
+  }
+  waGrabInProgress = true;
+  try {
+    const skipIds = autoMode ? Array.from(waGrabbedMsgIds) : [];
+    const result = await whatsappView.webContents.executeJavaScript(`
+      (async () => {
+        const skipSet = new Set(${JSON.stringify(skipIds)});
+        const main = document.querySelector('#main');
+        if (!main) return { ok: false, reason: 'NO_CHAT_OPEN' };
+        const header = main.querySelector('header');
+        const titleEl = header
+          ? header.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
+            header.querySelector('span[dir="auto"][title]') ||
+            header.querySelector('span[title]') ||
+            header.querySelector('span[dir="auto"]')
+          : null;
+        const chatName = ((titleEl?.getAttribute('title') || titleEl?.textContent || '').trim() || 'WhatsApp Chat').slice(0, 60);
+
+        const rows = Array.from(main.querySelectorAll('[data-id]'));
+        const recentRows = rows.slice(-18);
+        const docButtons = [];
+        const imgEntries = [];
+        const touchedIds = [];
+        const seenBlobSrcs = new Set();
+
+        const isDocButton = (btn) => {
+          const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+          const title = (btn.getAttribute('title') || '').toLowerCase();
+          const testId = (btn.getAttribute('data-testid') || '').toLowerCase();
+          if (aria.includes('download') || title.includes('download') || testId.includes('download')) return true;
+          if (btn.querySelector('[data-icon="audio-download"], [data-icon="download"], [data-icon="document-download"], [data-icon="media-download"]')) return true;
+          return false;
+        };
+
+        for (let i = recentRows.length - 1; i >= 0; i--) {
+          if (docButtons.length >= 12 && imgEntries.length >= 12) break;
+          const row = recentRows[i];
+          const msgId = row.getAttribute('data-id') || '';
+          if (!msgId || skipSet.has(msgId)) continue;
+          // Focus on customer-incoming messages for Auto-Grab; allow both directions on manual Grab
+          if (${autoMode ? 'true' : 'false'} && msgId.startsWith('true_')) continue;
+
+          // 1. Document download buttons (PDF / Word / Excel)
+          const candidates = Array.from(row.querySelectorAll('button, [role="button"]'));
+          let foundDocInRow = false;
+          for (const btn of candidates) {
+            if (isDocButton(btn) && btn.offsetParent !== null) {
+              docButtons.push({ btn, msgId });
+              foundDocInRow = true;
+              break;
+            }
+          }
+          // Clickable document card fallback (WhatsApp shows file ext label + download icon inside row)
+          if (!foundDocInRow) {
+            const docCard = row.querySelector('[data-testid="document-thumb"], [data-icon="document-PDF-icon"], [data-icon="document-DOCX-icon"], [data-icon="document-DOC-icon"], [data-icon="document-XLSX-icon"], [data-icon="document-XLS-icon"], [data-icon="document-CSV-icon"]');
+            if (docCard) {
+              const clickable = docCard.closest('button, [role="button"]') || docCard;
+              docButtons.push({ btn: clickable, msgId });
+              foundDocInRow = true;
+            }
+          }
+
+          // 2. Visible image attachments (skip tiny avatars, stickers, emojis)
+          const imgs = Array.from(row.querySelectorAll('img[src^="blob:"]'));
+          let foundImgInRow = false;
+          for (const img of imgs) {
+            if (imgEntries.length >= 12) break;
+            if (seenBlobSrcs.has(img.src)) continue;
+            if (img.naturalWidth < 180 || img.naturalHeight < 180) continue;
+            seenBlobSrcs.add(img.src);
+            imgEntries.push({ src: img.src, msgId });
+            foundImgInRow = true;
+          }
+
+          if (foundDocInRow || foundImgInRow) {
+            touchedIds.push(msgId);
+          }
+        }
+
+        // Trigger document downloads oldest-to-newest with a small stagger so order stays right
+        const orderedDocs = docButtons.reverse();
+        let docsTriggered = 0;
+        for (const item of orderedDocs) {
+          try {
+            item.btn.click();
+            docsTriggered += 1;
+            await new Promise((r) => setTimeout(r, 170));
+          } catch {}
+        }
+
+        // Fetch visible image blobs safely and convert to base64
+        const orderedImgs = imgEntries.reverse();
+        const images = [];
+        for (let idx = 0; idx < orderedImgs.length; idx++) {
+          const entry = orderedImgs[idx];
+          try {
+            const resp = await fetch(entry.src);
+            const blob = await resp.blob();
+            if (!blob || blob.size <= 0 || blob.size > 15 * 1024 * 1024) continue;
+            const mimeType = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+            if (!/^image\\/(jpeg|jpg|png|webp)$/i.test(mimeType)) continue;
+            const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+            const dataUrl = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            const commaIdx = typeof dataUrl === 'string' ? dataUrl.indexOf(',') : -1;
+            if (commaIdx > -1) {
+              images.push({
+                name: 'WA_' + (idx + 1) + '_' + Date.now() + '.' + ext,
+                mimeType,
+                base64: dataUrl.slice(commaIdx + 1),
+              });
+            }
+          } catch {}
+        }
+
+        return { ok: true, chatName, docsTriggered, images, touchedIds };
+      })()
+    `);
+
+    if (!result || !result.ok) {
+      return result || { ok: false, reason: 'NO_CHAT_OPEN' };
+    }
+
+    const chatName = String(result.chatName || 'WhatsApp Chat').trim() || 'WhatsApp Chat';
+    lastWaChatName = chatName;
+    if (Array.isArray(result.touchedIds)) {
+      for (const id of result.touchedIds) rememberWaMsgId(id);
+    }
+
+    let imagesGrabbed = 0;
+    if (Array.isArray(result.images) && printprepView && !printprepView.webContents.isDestroyed()) {
+      for (const img of result.images) {
+        try {
+          const buf = Buffer.from(img.base64, 'base64');
+          if (buf.byteLength <= 0 || buf.byteLength > MAX_BRIDGE_BYTES) continue;
+          const rawBytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          printprepView.webContents.send('printprep:incoming-file', {
+            name: String(img.name || `WA_${Date.now()}.jpg`),
+            mimeType: String(img.mimeType || 'image/jpeg'),
+            bytes: rawBytes,
+            lastModified: Date.now(),
+            source: `WhatsApp: ${chatName}`,
+            customerName: chatName,
+          });
+          imagesGrabbed += 1;
+        } catch {
+          // Skip invalid image
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      chatName,
+      docsTriggered: Number(result.docsTriggered || 0),
+      imagesGrabbed,
+    };
+  } catch {
+    return { ok: false, reason: 'EXEC_FAILED' };
+  } finally {
+    waGrabInProgress = false;
+  }
+}
+
+function stopWaAutoGrabWatcher() {
+  if (waAutoGrabTimer) {
+    clearInterval(waAutoGrabTimer);
+    waAutoGrabTimer = null;
+  }
+}
+
+function startWaAutoGrabWatcher() {
+  stopWaAutoGrabWatcher();
+  waAutoGrabTimer = setInterval(async () => {
+    if (!waAutoGrabEnabled || waGrabInProgress) return;
+    if (!whatsappView || whatsappView.webContents.isDestroyed()) return;
+    try {
+      const snap = await whatsappView.webContents.executeJavaScript(`
+        (() => {
+          const main = document.querySelector('#main');
+          if (!main) return null;
+          const header = main.querySelector('header');
+          const el = header
+            ? header.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
+              header.querySelector('span[dir="auto"][title]') ||
+              header.querySelector('span[title]')
+            : null;
+          const name = (el?.getAttribute('title') || el?.textContent || '').trim().slice(0, 60);
+          const rows = main.querySelectorAll('[data-id]');
+          const lastId = rows.length > 0 ? rows[rows.length - 1].getAttribute('data-id') || '' : '';
+          return { name, lastId };
+        })()
+      `);
+      if (!snap || !snap.name) return;
+      lastWaChatName = snap.name;
+      const key = `${snap.name}::${snap.lastId}`;
+      if (key === waAutoGrabLastChatKey) return;
+      waAutoGrabLastChatKey = key;
+      // Wait briefly for WhatsApp Web to finish rendering the chat's messages before grabbing
+      await new Promise((r) => setTimeout(r, 400));
+      if (!waAutoGrabEnabled) return;
+      await grabWhatsAppChatFiles({ autoMode: true });
+    } catch {
+      // Ignore transient DOM state during navigation
+    }
+  }, 1200);
+}
+
+ipcMain.handle('printprep:grab-whatsapp-chat-files', async () => {
+  return grabWhatsAppChatFiles({ autoMode: false });
+});
+
+ipcMain.handle('printprep:set-whatsapp-auto-grab', (_event, enabled) => {
+  waAutoGrabEnabled = Boolean(enabled);
+  if (waAutoGrabEnabled) {
+    waAutoGrabLastChatKey = '';
+    startWaAutoGrabWatcher();
+  } else {
+    stopWaAutoGrabWatcher();
+  }
+  return waAutoGrabEnabled;
+});
+
 ipcMain.handle('printprep:get-downloads-path', () => getDownloadsDir());
 ipcMain.handle('printprep:get-app-url', () => currentAppUrl);
 ipcMain.handle('printprep:save-app-url', (_event, url) => {
@@ -1741,6 +2021,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  stopWaAutoGrabWatcher();
   if (process.platform !== 'darwin') {
     app.quit();
   }
