@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Split Divider</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      cursor: col-resize;
+    }
+    .strip {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 8px;
+      background: #e2e8f0;
+      border-left: 1px solid #cbd5e1;
+      border-right: 1px solid #cbd5e1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .strip:hover {
+      background: #bfdbfe;
+      border-color: #60a5fa;
+    }
+    .dots {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      pointer-events: none;
+    }
+    .dot {
+      width: 3px;
+      height: 3px;
+      border-radius: 999px;
+      background: #64748b;
+      transition: background 120ms ease;
+    }
+    .strip:hover .dot {
+      background: #1d4ed8;
+    }
+    body.dragging {
+      background: rgba(15, 23, 42, 0.04);
+      cursor: col-resize;
+    }
+    body.dragging .strip {
+      background: #3b82f6;
+      border-color: #1d4ed8;
+      width: 4px;
+    }
+    body.dragging .dot {
+      background: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <div id="strip" class="strip" title="Drag to resize · Double-click to reset">
+    <div class="dots">
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+      <div class="dot"></div>
+    </div>
+  </div>
+  <script>
+    const strip = document.getElementById('strip');
+    let dragging = false;
+
+    function finishDrag() {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove('dragging');
+      strip.style.left = '0px';
+      window.dividerBridge.endDrag();
+    }
+
+    window.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      document.body.classList.add('dragging');
+      window.dividerBridge.startDrag();
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      window.dividerBridge.dragMove(e.clientX);
+    });
+
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('blur', finishDrag);
+
+    window.addEventListener('dblclick', () => {
+      window.dividerBridge.resetSplit();
+    });
+
+    window.dividerBridge.onState((state) => {
+      if (!state) return;
+      if (state.dragging) {
+        document.body.classList.add('dragging');
+        if (typeof state.lineX === 'number') {
+          strip.style.left = `${Math.max(0, Math.round(state.lineX))}px`;
+        }
+      } else {
+        dragging = false;
+        document.body.classList.remove('dragging');
+        strip.style.left = '0px';
+      }
+    });
+  </script>
+</body>
+</html>

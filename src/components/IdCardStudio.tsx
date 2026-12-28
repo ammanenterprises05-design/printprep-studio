@@ -92,11 +92,9 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
         height = img.height;
       }
 
-      // Auto-detect card bounds right on upload so unwanted margins disappear automatically
-      const autoCrop = await detectDocumentBounds(sourceDataUrl);
       const transform: ImageTransform = {
         ...DEFAULT_TRANSFORM,
-        crop: autoCrop,
+        crop: { x: 0, y: 0, width: 1, height: 1 },
       };
       const croppedPreviewUrl = await renderTransformedImage(
         sourceDataUrl,
@@ -140,15 +138,19 @@ export const IdCardStudio: React.FC<IdCardStudioProps> = ({
     try {
       const fUrl = createSampleIdCardDataUrl('front');
       const bUrl = createSampleIdCardDataUrl('back');
-      const [fImg, bImg, fCrop, bCrop] = await Promise.all([
+      const [fImg, bImg] = await Promise.all([
         loadImageElement(fUrl),
         loadImageElement(bUrl),
-        detectDocumentBounds(fUrl),
-        detectDocumentBounds(bUrl),
       ]);
 
-      const fTransform: ImageTransform = { ...DEFAULT_TRANSFORM, crop: fCrop };
-      const bTransform: ImageTransform = { ...DEFAULT_TRANSFORM, crop: bCrop };
+      const fTransform: ImageTransform = {
+        ...DEFAULT_TRANSFORM,
+        crop: { x: 0, y: 0, width: 1, height: 1 },
+      };
+      const bTransform: ImageTransform = {
+        ...DEFAULT_TRANSFORM,
+        crop: { x: 0, y: 0, width: 1, height: 1 },
+      };
 
       const [fPreview, bPreview] = await Promise.all([
         renderTransformedImage(fUrl, fTransform, 1400),

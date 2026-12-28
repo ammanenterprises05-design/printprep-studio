@@ -280,6 +280,8 @@ export interface PreparedA4Sheet {
   dataUrl: string;
   orientation: 'portrait' | 'landscape';
   paperSize: PaperSize;
+  /** Source document id so double-sided printing always starts each PDF on a fresh front sheet */
+  groupId?: string;
 }
 
 export interface PrinterDevice {

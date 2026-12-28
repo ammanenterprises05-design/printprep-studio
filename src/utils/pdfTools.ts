@@ -557,17 +557,21 @@ export async function buildMultiPdfA4Sheets(
   settings: PdfSettings,
   paperSize: PaperSize = 'A4'
 ): Promise<PreparedA4Sheet[]> {
-  const renderedCanvases: HTMLCanvasElement[] = [];
+  const sheets: PreparedA4Sheet[] = [];
+  const perSheet = settings.pagesPerSheet;
+  const margin = 48;
   const resScale = paperSize === 'A3' ? 1.35 : 1;
   const targetRes = Math.round(
     (settings.pagesPerSheet === 1 ? 2250 : settings.pagesPerSheet === 2 ? 1650 : 1200) *
       resScale
   );
 
-  for (const doc of docs) {
+  for (let docIdx = 0; docIdx < docs.length; docIdx++) {
+    const doc = docs[docIdx];
     const activePages = doc.pages.filter((p) => p.selected);
     if (activePages.length === 0) continue;
 
+    const renderedCanvases: HTMLCanvasElement[] = [];
     const copy = assertValidPdfBytes(doc.bytes);
     const loadingTask = pdfjsLib.getDocument({
       data: copy,
@@ -623,72 +627,67 @@ export async function buildMultiPdfA4Sheets(
       }
       await loadingTask.destroy().catch(() => undefined);
     }
-  }
 
-  if (renderedCanvases.length === 0) return [];
+    for (let i = 0; i < renderedCanvases.length; i += perSheet) {
+      const chunk = renderedCanvases.slice(i, i + perSheet);
+      const isLandscape = perSheet === 2;
+      const { w: sheetW, h: sheetH } = getPaperPixels(paperSize, isLandscape);
 
-  const sheets: PreparedA4Sheet[] = [];
-  const perSheet = settings.pagesPerSheet;
-  const margin = 48;
+      const sheetCanvas = document.createElement('canvas');
+      sheetCanvas.width = sheetW;
+      sheetCanvas.height = sheetH;
+      const ctx = sheetCanvas.getContext('2d')!;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, sheetW, sheetH);
 
-  for (let i = 0; i < renderedCanvases.length; i += perSheet) {
-    const chunk = renderedCanvases.slice(i, i + perSheet);
-    const isLandscape = perSheet === 2;
-    const { w: sheetW, h: sheetH } = getPaperPixels(paperSize, isLandscape);
+      const cols = perSheet === 1 ? 1 : 2;
+      const rows = perSheet === 4 ? 2 : 1;
+      const gap = 36;
+      const cellW = (sheetW - margin * 2 - gap * (cols - 1)) / cols;
+      const cellH = (sheetH - margin * 2 - gap * (rows - 1)) / rows;
 
-    const sheetCanvas = document.createElement('canvas');
-    sheetCanvas.width = sheetW;
-    sheetCanvas.height = sheetH;
-    const ctx = sheetCanvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, sheetW, sheetH);
+      chunk.forEach((srcCanvas, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const bx = margin + col * (cellW + gap);
+        const by = margin + row * (cellH + gap);
 
-    const cols = perSheet === 1 ? 1 : 2;
-    const rows = perSheet === 4 ? 2 : 1;
-    const gap = 36;
-    const cellW = (sheetW - margin * 2 - gap * (cols - 1)) / cols;
-    const cellH = (sheetH - margin * 2 - gap * (rows - 1)) / rows;
+        const srcRatio = srcCanvas.width / srcCanvas.height;
+        const boxRatio = cellW / cellH;
+        let dw = cellW;
+        let dh = cellH;
+        if (srcRatio > boxRatio) {
+          dw = cellW;
+          dh = cellW / srcRatio;
+        } else {
+          dh = cellH;
+          dw = cellH * srcRatio;
+        }
+        const dx = bx + (cellW - dw) / 2;
+        const dy = by + (cellH - dh) / 2;
 
-    chunk.forEach((srcCanvas, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const bx = margin + col * (cellW + gap);
-      const by = margin + row * (cellH + gap);
+        ctx.drawImage(srcCanvas, dx, dy, dw, dh);
+        if (settings.showBorders) {
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(dx, dy, dw, dh);
+        }
+      });
 
-      const srcRatio = srcCanvas.width / srcCanvas.height;
-      const boxRatio = cellW / cellH;
-      let dw = cellW;
-      let dh = cellH;
-      if (srcRatio > boxRatio) {
-        dw = cellW;
-        dh = cellW / srcRatio;
-      } else {
-        dh = cellH;
-        dw = cellH * srcRatio;
-      }
-      const dx = bx + (cellW - dw) / 2;
-      const dy = by + (cellH - dh) / 2;
-
-      ctx.drawImage(srcCanvas, dx, dy, dw, dh);
-      if (settings.showBorders) {
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(dx, dy, dw, dh);
-      }
-    });
-
-    sheets.push({
-      id: `pdf-${paperSize.toLowerCase()}-${sheets.length + 1}`,
-      label: `PDF Sheet ${sheets.length + 1}`,
-      dataUrl:
-        settings.filter === 'xerox-bw'
-          ? sheetCanvas.toDataURL('image/png')
-          : sheetCanvas.toDataURL('image/jpeg', 0.97),
-      orientation: isLandscape ? 'landscape' : 'portrait',
-      paperSize,
-    });
+      sheets.push({
+        id: `pdf-${paperSize.toLowerCase()}-${docIdx + 1}-${sheets.length + 1}`,
+        label: `PDF Sheet ${sheets.length + 1}`,
+        dataUrl:
+          settings.filter === 'xerox-bw'
+            ? sheetCanvas.toDataURL('image/png')
+            : sheetCanvas.toDataURL('image/jpeg', 0.97),
+        orientation: isLandscape ? 'landscape' : 'portrait',
+        paperSize,
+        groupId: doc.id,
+      });
+    }
   }
 
   return sheets;

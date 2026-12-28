@@ -1,7 +1,7 @@
 {
   "name": "printprep-desktop",
   "productName": "PrintPrep Studio Desktop",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Windows desktop split-pane wrapper combining WhatsApp Web (left) with PrintPrep Studio (right) and automatic download-to-studio bridge.",
   "main": "main.cjs",
   "private": true,
@@ -20,6 +20,8 @@
       "main.cjs",
       "preload.cjs",
       "connect.html",
+      "divider.html",
+      "divider-preload.cjs",
       "package.json"
     ],
     "win": {

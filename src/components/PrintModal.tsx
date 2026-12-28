@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Download, IndianRupee, Minus, Plus, Printer, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, IndianRupee, Minus, Plus, Printer, RefreshCw, X } from 'lucide-react';
 import type { DesktopPrinterInfo } from '../types/desktop';
 import type { Lang, PaperSize, PreparedA4Sheet } from '../types/print';
 import type { Translations } from '../utils/i18n';
@@ -7,8 +7,37 @@ import { prepareSheetsForPrint } from '../utils/pdfTools';
 import type { BillCalculationResult } from '../utils/pricing';
 import { BLUEPRINT_LIMITS, clampInt } from '../utils/validation';
 
-const PRINTER_PREF_KEY = 'printprep_selected_printer';
+const PRINTER_PREF_KEY_LEGACY = 'printprep_selected_printer';
+const PRINTER_PREF_KEY_BW = 'printprep_printer_bw';
+const PRINTER_PREF_KEY_COLOR = 'printprep_printer_color';
 const MANUAL_DIALOG_SENTINEL = '__manual__';
+
+function getPrinterPrefKey(mode: 'color' | 'bw'): string {
+  return mode === 'color' ? PRINTER_PREF_KEY_COLOR : PRINTER_PREF_KEY_BW;
+}
+
+function resolveSavedPrinterForMode(
+  mode: 'color' | 'bw',
+  validPrinters: DesktopPrinterInfo[]
+): string {
+  let saved = '';
+  try {
+    saved =
+      window.localStorage.getItem(getPrinterPrefKey(mode)) ||
+      window.localStorage.getItem(PRINTER_PREF_KEY_LEGACY) ||
+      '';
+  } catch {
+    saved = '';
+  }
+  if (saved === MANUAL_DIALOG_SENTINEL) {
+    return '';
+  }
+  if (saved && validPrinters.some((p) => p.name === saved)) {
+    return saved;
+  }
+  const def = validPrinters.find((p) => p.isDefault);
+  return def?.name ?? '';
+}
 
 function isDesktopDuplexSupported(version?: string): boolean {
   if (!version) return false;
@@ -112,10 +141,11 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   );
   const [printCopies, setPrintCopies] = useState<number>(requestedCopies);
   const [autoClearAfterPrint, setAutoClearAfterPrint] = useState<boolean>(true);
-  const [busyAction, setBusyAction] = useState<'print' | 'pdf' | null>(null);
+  const [busyAction, setBusyAction] = useState<'print' | 'manual' | 'pdf' | null>(null);
   const [manualBillOverride, setManualBillOverride] = useState<number | null>(null);
   const [printers, setPrinters] = useState<DesktopPrinterInfo[]>([]);
   const [selectedPrinter, setSelectedPrinter] = useState<string>('');
+  const [refreshingPrinters, setRefreshingPrinters] = useState(false);
 
   useEffect(() => {
     setPrintCopies(requestedCopies);
@@ -126,6 +156,27 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     setSidesOverride(showSidesToggle ? initialSides ?? 'single' : initialSides);
     setManualBillOverride(null);
   }, [initialSides, showSidesToggle]);
+
+  const loadPrinters = useCallback(
+    async (modeForDefault: 'color' | 'bw') => {
+      if (!isDesktop || !desktopBridge?.listPrinters) return;
+      setRefreshingPrinters(true);
+      try {
+        const list = await desktopBridge.listPrinters();
+        const valid = (Array.isArray(list) ? list : []).filter(
+          (p) => typeof p?.name === 'string' && p.name.trim().length > 0
+        );
+        setPrinters(valid);
+        setSelectedPrinter(resolveSavedPrinterForMode(modeForDefault, valid));
+      } catch {
+        setPrinters([]);
+        setSelectedPrinter('');
+      } finally {
+        setRefreshingPrinters(false);
+      }
+    },
+    [isDesktop, desktopBridge]
+  );
 
   useEffect(() => {
     if (!isDesktop || !desktopBridge?.listPrinters) return;
@@ -138,20 +189,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           (p) => typeof p?.name === 'string' && p.name.trim().length > 0
         );
         setPrinters(valid);
-        let saved = '';
-        try {
-          saved = window.localStorage.getItem(PRINTER_PREF_KEY) || '';
-        } catch {
-          saved = '';
-        }
-        if (saved === MANUAL_DIALOG_SENTINEL) {
-          setSelectedPrinter('');
-        } else if (saved && valid.some((p) => p.name === saved)) {
-          setSelectedPrinter(saved);
-        } else {
-          const def = valid.find((p) => p.isDefault);
-          setSelectedPrinter(def?.name ?? '');
-        }
+        setSelectedPrinter(resolveSavedPrinterForMode(colorMode, valid));
       })
       .catch(() => {
         if (!cancelled) {
@@ -162,13 +200,15 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     return () => {
       cancelled = true;
     };
+    // Initial load only; subsequent color changes use handleSelectColor to switch saved printer
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDesktop, desktopBridge]);
 
   const handlePrinterChange = (next: string) => {
     setSelectedPrinter(next);
     try {
       window.localStorage.setItem(
-        PRINTER_PREF_KEY,
+        getPrinterPrefKey(colorMode),
         next || MANUAL_DIALOG_SENTINEL
       );
     } catch {
@@ -193,6 +233,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   const handleSelectColor = (next: 'color' | 'bw') => {
     setColorMode(next);
     setManualBillOverride(null);
+    if (isDesktop && printers.length > 0) {
+      setSelectedPrinter(resolveSavedPrinterForMode(next, printers));
+    }
   };
 
   const handleSelectSides = (next: 'single' | 'double') => {
@@ -206,9 +249,9 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     setManualBillOverride(null);
   };
 
-  const handlePrintClick = async () => {
+  const handlePrintClick = async (forceManualDialog = false) => {
     if (sheets.length === 0) return;
-    setBusyAction('print');
+    setBusyAction(forceManualDialog ? 'manual' : 'print');
     try {
       const baseProcessed = await prepareSheetsForPrint(sheets, {
         colorMode,
@@ -218,25 +261,46 @@ export const PrintModal: React.FC<PrintModalProps> = ({
       });
 
       let processed = baseProcessed;
-      if (printCopies > 1 && baseProcessed.length > 0) {
-        const needsDuplexSpacer =
-          sidesOverride === 'double' && baseProcessed.length % 2 === 1;
-        const spacer = needsDuplexSpacer
-          ? await createBlankSheetMatching(baseProcessed[0])
-          : null;
+      if (baseProcessed.length > 0 && (sidesOverride === 'double' || printCopies > 1)) {
+        const groups: PreparedA4Sheet[][] = [];
+        if (sidesOverride === 'double' && baseProcessed.some((s) => Boolean(s.groupId))) {
+          for (const sheet of baseProcessed) {
+            const last = groups[groups.length - 1];
+            if (last && last[0].groupId === sheet.groupId) {
+              last.push(sheet);
+            } else {
+              groups.push([sheet]);
+            }
+          }
+        } else {
+          groups.push(baseProcessed);
+        }
+
+        const spacerCache = new Map<string, PreparedA4Sheet>();
         const expanded: PreparedA4Sheet[] = [];
         for (let c = 0; c < printCopies; c++) {
-          for (const sheet of baseProcessed) {
-            expanded.push({
-              ...sheet,
-              id: `${sheet.id}-copy-${c + 1}`,
-            });
-          }
-          if (spacer && c < printCopies - 1) {
-            expanded.push({
-              ...spacer,
-              id: `${spacer.id}-copy-${c + 1}`,
-            });
+          for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+            const group = groups[gIdx];
+            for (const sheet of group) {
+              expanded.push({
+                ...sheet,
+                id: `${sheet.id}-copy-${c + 1}`,
+              });
+            }
+            const isLastOverall = c === printCopies - 1 && gIdx === groups.length - 1;
+            if (sidesOverride === 'double' && !isLastOverall && group.length % 2 === 1) {
+              const template = group[group.length - 1];
+              const sizeKey = `${template.paperSize}-${template.orientation}`;
+              let spacer = spacerCache.get(sizeKey);
+              if (!spacer) {
+                spacer = await createBlankSheetMatching(template);
+                spacerCache.set(sizeKey, spacer);
+              }
+              expanded.push({
+                ...spacer,
+                id: `${spacer.id}-copy-${c + 1}-g-${gIdx + 1}`,
+              });
+            }
           }
         }
         processed = expanded;
@@ -245,6 +309,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
       const resolvedPaperSize = sheets[0]?.paperSize ?? paperSize;
       const wantDouble = sidesOverride === 'double' && processed.length > 1;
       const canUseDirectPrint =
+        !forceManualDialog &&
         isDesktop &&
         Boolean(selectedPrinter) &&
         (supportsDuplex || sidesOverride !== 'double');
@@ -339,26 +404,63 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             </span>
           </div>
 
-          {/* Windows Desktop Printer Selector (Auto-Duplex Direct Print) */}
+          {/* Windows Desktop Printer Selector (Per-mode B&W / Color memory + Auto-Duplex) */}
           {isDesktop && printers.length > 0 && (
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                <Printer className="h-3.5 w-3.5 text-blue-700" />
-                <span>
-                  {isTa
-                    ? 'பிரிண்டர் (நேரடி பிரிண்ட் / Auto Duplex)'
-                    : 'Printer (Direct Print / Auto Duplex)'}
-                </span>
-              </label>
+            <div
+              className={`rounded-xl border p-3 ${
+                selectedPrinter
+                  ? 'border-blue-200 bg-blue-50/55'
+                  : 'border-slate-200 bg-slate-50/80'
+              }`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                  <Printer className="h-3.5 w-3.5 text-blue-700" />
+                  <span>
+                    {isTa
+                      ? `${colorMode === 'color' ? 'Color' : 'B&W'} பிரிண்டர் (${printers.length})`
+                      : `${colorMode === 'color' ? 'Color' : 'B&W'} Printer (${printers.length})`}
+                  </span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {selectedPrinter && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePrintClick(true)}
+                      disabled={sheets.length === 0 || busyAction !== null}
+                      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      title={
+                        isTa
+                          ? 'இந்த ஒரு பிரிண்டுக்கு மட்டும் Windows Print விண்டோவைத் திறக்கவும்'
+                          : 'Open Windows Print dialog for this print only'
+                      }
+                    >
+                      {isTa ? 'Windows விண்டோ' : 'Windows Dialog'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void loadPrinters(colorMode)}
+                    disabled={refreshingPrinters}
+                    className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                    aria-label={isTa ? 'பிரிண்டர் பட்டியலைப் புதுப்பிக்கவும்' : 'Refresh printers'}
+                    title={isTa ? 'பிரிண்டர் பட்டியலைப் புதுப்பிக்கவும்' : 'Refresh printers'}
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${refreshingPrinters ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                </div>
+              </div>
               <select
                 value={selectedPrinter}
                 onChange={(e) => handlePrinterChange(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-800 focus:border-blue-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
               >
                 <option value="">
                   {isTa
-                    ? 'Windows Print விண்டோ (Manual)'
-                    : 'Windows Print Dialog (Manual)'}
+                    ? 'Windows Print விண்டோ (ஒவ்வொரு முறையும் தேர்வு செய்)'
+                    : 'Windows Print Dialog (Ask every time)'}
                 </option>
                 {printers.map((p) => {
                   const label = p.displayName || p.name;
@@ -369,6 +471,15 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                   );
                 })}
               </select>
+              <p className="mt-1.5 text-[11px] font-medium text-slate-600">
+                {selectedPrinter
+                  ? isTa
+                    ? 'B&W மற்றும் Color பிரிண்டர்கள் தனித்தனியாக சேமிக்கப்படும். வேற பிரிண்டரில் எடுக்க மேலே மாற்றவும்.'
+                    : 'B&W and Color printers are saved separately. Switch above anytime for another printer.'
+                  : isTa
+                  ? 'பிரிண்ட் அழுத்தினால் Windows Print விண்டோ திறக்கும் — அதில் பிரிண்டரைத் தேர்வு செய்யலாம்.'
+                  : 'Clicking Print opens the Windows Print dialog so you can pick any printer.'}
+              </p>
             </div>
           )}
 
@@ -589,13 +700,21 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void handlePrintClick()}
+            onClick={() => void handlePrintClick(false)}
             disabled={sheets.length === 0 || busyAction !== null}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm shadow-blue-700/20 hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
           >
             <Printer className="h-4 w-4" />
             <span>
-              {printCopies > 1
+              {isDirectPrintActive
+                ? printCopies > 1
+                  ? isTa
+                    ? `நேரடி பிரிண்ட் (${printCopies} காப்பி)`
+                    : `Print Direct (${printCopies} copies)`
+                  : isTa
+                  ? 'நேரடி பிரிண்ட்'
+                  : 'Print Direct'
+                : printCopies > 1
                 ? isTa
                   ? `பிரிண்ட் (${printCopies} காப்பி)`
                   : `Print (${printCopies} copies)`

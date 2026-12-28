@@ -24,7 +24,6 @@ import type { Translations } from '../utils/i18n';
 import { PHOTO_SHEET_SPECS } from '../utils/passportPresets';
 import {
   createSamplePhotos,
-  detectUniformMargins,
   loadImageElement,
   readFileAsDataUrl,
   renderTransformedImage,
@@ -69,10 +68,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         if (!file.type.startsWith('image/')) continue;
         const dataUrl = await readFileAsDataUrl(file);
         const img = await loadImageElement(dataUrl);
-        const autoCrop = await detectUniformMargins(dataUrl);
         const transform: ImageTransform = {
           ...DEFAULT_TRANSFORM,
-          crop: autoCrop,
         };
         const preview = await renderTransformedImage(dataUrl, transform, 1400);
         added.push({
@@ -101,10 +98,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       const items: PhotoItem[] = [];
       for (const s of samples) {
         const img = await loadImageElement(s.dataUrl);
-        const autoCrop = await detectUniformMargins(s.dataUrl);
         const transform: ImageTransform = {
           ...DEFAULT_TRANSFORM,
-          crop: autoCrop,
         };
         const preview = await renderTransformedImage(s.dataUrl, transform, 1200);
         items.push({

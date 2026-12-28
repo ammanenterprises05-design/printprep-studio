@@ -11,7 +11,6 @@ import {
   Minus,
   Plus,
   Printer,
-  Send,
   ShieldCheck,
   Upload,
   User,
@@ -261,13 +260,12 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
       typeof navigator.canShare === 'function' &&
       navigator.canShare({ files: selectedFiles })
     ) {
-      const cleanName = customerName.trim() || 'Customer';
-      const toneText = printColor === 'bw' ? 'B&W' : 'Color';
+      const shopLabel = (shopName || t.brand).trim();
       void navigator
         .share({
           files: selectedFiles,
-          title: shopName || t.brand,
-          text: `Name: ${cleanName} | ${toneText} | ${copies} Copies (${shopName || t.brand})`,
+          title: shopLabel,
+          text: `Hi ${shopLabel}`,
         })
         .catch(() => {
           window.location.href = waShareUrl;
@@ -907,22 +905,22 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                     </div>
                     )}
 
-                    {/* Primary Hero "Send to Shop Counter" Button — Sticky & high-contrast so customers spot it immediately */}
+                    {/* Primary Hero 3D Green "Print" Button — Sticky & high-contrast so customers spot it immediately */}
                     <div
                       ref={sendSectionRef}
-                      className="sticky bottom-3 z-30 -mx-1 space-y-2 rounded-2xl border-2 border-orange-300 bg-white/95 p-2.5 shadow-[0_14px_34px_rgba(234,88,12,0.3)] backdrop-blur-sm"
+                      className="sticky bottom-3 z-30 -mx-1 space-y-2 rounded-2xl border-2 border-emerald-300 bg-white/95 p-2.5 shadow-[0_14px_34px_rgba(22,163,74,0.28)] backdrop-blur-sm"
                     >
                       {!sending && (
-                        <div className="flex items-center justify-center gap-1.5 text-[12px] font-extrabold text-orange-700">
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-orange-600 font-mono-tabular text-[11px] text-white shadow-xs">
+                        <div className="flex items-center justify-center gap-1.5 text-[12px] font-extrabold text-emerald-800">
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 font-mono-tabular text-[11px] text-white shadow-xs">
                             3
                           </span>
                           <span>
                             {isTa
-                              ? 'கடைசி படி: இதை அழுத்தவும்'
-                              : 'Final step: Tap to send'}
+                              ? 'கடைசி படி: Print அழுத்தவும்'
+                              : 'Final step: Tap Print'}
                           </span>
-                          <span className="arrow-nudge inline-block text-sm font-black text-red-600">
+                          <span className="arrow-nudge inline-block text-sm font-black text-emerald-600">
                             ↓
                           </span>
                         </div>
@@ -931,8 +929,8 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                       <button
                         type="submit"
                         disabled={sending}
-                        className={`relative flex min-h-[66px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-b-[5px] border-red-800 bg-gradient-to-b from-orange-500 via-orange-600 to-red-600 px-4 py-3.5 text-white shadow-[0_10px_24px_rgba(234,88,12,0.45)] transition-all hover:from-orange-500 hover:to-red-700 active:translate-y-[3px] active:border-b-2 disabled:opacity-80 ${
-                          !sending ? 'send-ready-pulse' : ''
+                        className={`relative flex min-h-[66px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-emerald-500 border-b-[5px] border-b-emerald-800 bg-gradient-to-b from-green-500 via-emerald-500 to-emerald-700 px-4 py-3.5 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_10px_24px_rgba(22,163,74,0.45)] transition-all duration-150 hover:brightness-105 hover:-translate-y-[1px] active:translate-y-[3px] active:border-b-2 disabled:opacity-80 ${
+                          !sending ? 'send-ready-pulse-green' : ''
                         }`}
                       >
                         {sending && (
@@ -941,8 +939,8 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                             style={{ width: `${Math.max(6, sendProgress)}%` }}
                           />
                         )}
-                        <span className="relative flex items-center gap-2 text-[16px] font-extrabold tracking-tight tabular-nums">
-                          <Send className="h-5 w-5" />
+                        <span className="relative flex items-center gap-2 text-[18px] font-extrabold tracking-tight tabular-nums drop-shadow-[0_1px_1px_rgba(0,0,0,0.2)]">
+                          <Printer className="h-5 w-5" />
                           <span>
                             {sending
                               ? sendStage === 'preparing'
@@ -952,12 +950,14 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                                 : isTa
                                 ? `அனுப்புகிறது ${sendProgress}%`
                                 : `Sending ${sendProgress}%`
-                              : `${t.customerSendBtn} (${selectedFiles.length})`}
+                              : selectedFiles.length > 1
+                              ? `${t.customerSendBtn} (${selectedFiles.length})`
+                              : t.customerSendBtn}
                           </span>
                           {!sending && <ArrowRight className="h-5 w-5" />}
                         </span>
                         {!sending && (
-                          <span className="relative mt-0.5 text-[11px] font-semibold text-orange-100">
+                          <span className="relative mt-0.5 text-[11px] font-semibold text-emerald-50">
                             {isTa
                               ? 'நேரடியாக கடை கம்ப்யூட்டருக்கு உடனே செல்லும்'
                               : 'Instant · Goes straight to the shop counter PC'}
@@ -966,9 +966,9 @@ export const CustomerSendPage: React.FC<CustomerSendPageProps> = ({
                       </button>
 
                       {sending && (
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-orange-100">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-100">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-orange-500 via-red-500 to-rose-600 transition-all duration-150"
+                            className="h-full rounded-full bg-gradient-to-r from-green-500 via-emerald-500 to-emerald-600 transition-all duration-150"
                             style={{ width: `${Math.max(6, sendProgress)}%` }}
                           />
                         </div>

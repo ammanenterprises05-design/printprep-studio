@@ -183,6 +183,25 @@
   animation: sendReadyPulse 1.8s ease-in-out infinite;
 }
 
+@keyframes sendReadyPulseGreen {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 0 0 0 rgba(34, 197, 94, 0.5),
+      0 10px 26px -8px rgba(21, 128, 61, 0.55);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.42),
+      0 0 0 9px rgba(34, 197, 94, 0),
+      0 14px 32px -6px rgba(22, 163, 74, 0.72);
+  }
+}
+
+.send-ready-pulse-green {
+  animation: sendReadyPulseGreen 1.8s ease-in-out infinite;
+}
+
 @keyframes revealStepIn {
   0% {
     opacity: 0;
@@ -239,6 +258,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .send-ready-pulse,
+  .send-ready-pulse-green,
   .reveal-step,
   .arrow-nudge,
   .pick-glow-sky,

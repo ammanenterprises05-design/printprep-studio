@@ -11,8 +11,6 @@ import {
   type PhotoItem,
 } from '../types/print';
 import {
-  detectDocumentBounds,
-  detectUniformMargins,
   loadImageElement,
   renderTransformedImage,
 } from './imageProcessing';
@@ -87,10 +85,8 @@ export function buildWhatsappShareUrl(params: {
 }): string {
   const cleanPhone = normalizeWhatsappNumber(params.phone);
   if (!cleanPhone) return '';
-  const namePart = params.customerName.trim() || 'Customer';
-  const tonePart = params.printColor === 'bw' ? 'B&W' : 'Color';
-  const copiesPart = Math.max(1, Math.min(99, Math.round(params.copies || 1)));
-  const msg = `Hi ${params.shopName || 'Shop'}, Name: ${namePart} | ${tonePart} | ${copiesPart} Copies | Desk: ${params.deskCode}. Sending my print file here.`;
+  const shop = params.shopName.trim() || 'Shop';
+  const msg = `Hi ${shop}`;
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
 }
 
@@ -850,10 +846,8 @@ export async function liveFileToIdCardSide(
     height = img.height;
   }
 
-  const autoCrop = await detectDocumentBounds(sourceDataUrl);
   const transform: ImageTransform = {
     ...DEFAULT_TRANSFORM,
-    crop: autoCrop,
     filter: 'original',
   };
   const croppedPreviewUrl = await renderTransformedImage(sourceDataUrl, transform, 1600);
@@ -925,10 +919,8 @@ export async function liveFilesToPhotoItems(
     } else if (isImageLiveFile(file)) {
       const dataUrl = liveFileToDataUrl(file);
       const img = await loadImageElement(dataUrl);
-      const autoCrop = await detectUniformMargins(dataUrl);
       const transform: ImageTransform = {
         ...DEFAULT_TRANSFORM,
-        crop: autoCrop,
         filter: 'original',
       };
       const preview = await renderTransformedImage(dataUrl, transform, 1400);

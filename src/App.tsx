@@ -81,8 +81,6 @@ import {
   updateShopQrOptions,
 } from './utils/firebase';
 import {
-  detectDocumentBounds,
-  detectUniformMargins,
   loadImageElement,
   readFileAsDataUrl,
   renderTransformedImage,
@@ -2024,11 +2022,10 @@ export default function App() {
       const converted: PhotoItem[] = [];
       for (let i = 0; i < sides.length; i += 1) {
         const side = sides[i];
-        const autoCrop = await detectUniformMargins(side.sourceDataUrl);
         const transform: ImageTransform = {
           ...DEFAULT_TRANSFORM,
           rotation: side.transform.rotation,
-          crop: autoCrop,
+          crop: { ...side.transform.crop },
           filter: side.transform.filter,
           autoColor: side.transform.autoColor,
         };
@@ -2215,10 +2212,8 @@ export default function App() {
       if (active.target === 'idcard') {
         const side: 'front' | 'back' = active.side ?? 'front';
         const rendered = await renderPdfPageAsImage(active.bytes, 1, 1500, password);
-        const autoCrop = await detectDocumentBounds(rendered.dataUrl);
         const transform: ImageTransform = {
           ...DEFAULT_TRANSFORM,
-          crop: autoCrop,
           filter: 'original',
         };
         const croppedPreviewUrl = await renderTransformedImage(
@@ -2387,10 +2382,8 @@ export default function App() {
             width = img.width;
             height = img.height;
           }
-          const autoCrop = await detectDocumentBounds(sourceDataUrl);
           const transform: ImageTransform = {
             ...DEFAULT_TRANSFORM,
-            crop: autoCrop,
           };
           const croppedPreviewUrl = await renderTransformedImage(
             sourceDataUrl,
@@ -2552,10 +2545,8 @@ export default function App() {
         for (const item of plainPhotoCandidates) {
           const dataUrl = item.dataUrl;
           const img = await loadImageElement(dataUrl);
-          const autoCrop = await detectUniformMargins(dataUrl);
           const transform: ImageTransform = {
             ...DEFAULT_TRANSFORM,
-            crop: autoCrop,
           };
           const preview = await renderTransformedImage(dataUrl, transform, 1400);
           addedPhotos.push({
@@ -3851,7 +3842,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => mixedFileInputRef.current?.click()}
-                      className="btn-3d btn-3d-amber inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap"
+                      className="btn-3d btn-3d-whatsapp inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       <span>{t.uploadMixedBtn}</span>
@@ -4279,12 +4270,10 @@ export default function App() {
                                   photo: PhotoItem,
                                   side: 'front' | 'back'
                                 ): Promise<IdCardSide> => {
-                                  const autoCrop = await detectDocumentBounds(
-                                    photo.sourceDataUrl
-                                  );
                                   const transform: ImageTransform = {
                                     ...DEFAULT_TRANSFORM,
-                                    crop: autoCrop,
+                                    rotation: photo.transform.rotation,
+                                    crop: { ...photo.transform.crop },
                                     filter: photo.transform.filter,
                                     autoColor: photo.transform.autoColor,
                                   };

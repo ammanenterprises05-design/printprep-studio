@@ -43,8 +43,15 @@ const MIME_BY_EXT = {
 let mainWindow = null;
 let whatsappView = null;
 let printprepView = null;
+let dividerView = null;
+let isDraggingDivider = false;
+let dividerLayoutTimer = null;
 let whatsappVisible = true;
-let splitRatio = 0.3;
+const DIVIDER_WIDTH = 8;
+const MIN_WA_WIDTH = 260;
+const MIN_STUDIO_WIDTH = 420;
+const DEFAULT_SPLIT_RATIO = 0.3;
+let splitRatio = DEFAULT_SPLIT_RATIO;
 let waAutoFit = true;
 let waManualZoom = 0.52;
 let lastAppliedWaWidth = 0;
@@ -57,30 +64,54 @@ function getConfigPath() {
   return path.join(app.getPath('userData'), 'config.json');
 }
 
-function loadSavedAppUrl() {
-  if (process.env.PRINTPREP_URL) return process.env.PRINTPREP_URL;
+function readConfigObject() {
   try {
     const raw = fs.readFileSync(getConfigPath(), 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.appUrl === 'string' && /^https?:\/\//i.test(parsed.appUrl)) {
-      return parsed.appUrl;
-    }
+    return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
-    // No saved config yet
+    return {};
+  }
+}
+
+function saveConfigPatch(patch) {
+  try {
+    const next = { ...readConfigObject(), ...patch };
+    fs.mkdirSync(path.dirname(getConfigPath()), { recursive: true });
+    fs.writeFileSync(getConfigPath(), JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+function loadSavedAppUrl() {
+  if (process.env.PRINTPREP_URL) return process.env.PRINTPREP_URL;
+  const parsed = readConfigObject();
+  if (typeof parsed.appUrl === 'string' && /^https?:\/\//i.test(parsed.appUrl)) {
+    return parsed.appUrl;
   }
   return FALLBACK_DEFAULT_URL;
+}
+
+function loadSavedSplitRatio() {
+  const parsed = readConfigObject();
+  const num = Number(parsed.splitRatio);
+  if (Number.isFinite(num) && num >= 0.2 && num <= 0.65) {
+    return num;
+  }
+  return DEFAULT_SPLIT_RATIO;
+}
+
+function saveSplitRatio(ratio) {
+  const clamped = Math.max(0.2, Math.min(0.65, Number(ratio) || DEFAULT_SPLIT_RATIO));
+  saveConfigPatch({ splitRatio: Math.round(clamped * 1000) / 1000 });
 }
 
 function saveAppUrl(url) {
   const cleaned = normalizeAppUrl(url);
   if (!cleaned) return null;
   currentAppUrl = cleaned;
-  try {
-    fs.mkdirSync(path.dirname(getConfigPath()), { recursive: true });
-    fs.writeFileSync(getConfigPath(), JSON.stringify({ appUrl: cleaned }, null, 2), 'utf8');
-  } catch {
-    // Non-fatal
-  }
+  saveConfigPatch({ appUrl: cleaned });
   return cleaned;
 }
 
@@ -164,17 +195,36 @@ function injectWhatsAppCompactCss() {
     .catch(() => {});
 }
 
+function computeWaWidth(totalWidth, ratio) {
+  const maxWa = Math.max(MIN_WA_WIDTH, totalWidth - MIN_STUDIO_WIDTH - DIVIDER_WIDTH);
+  return Math.max(MIN_WA_WIDTH, Math.min(maxWa, Math.round(totalWidth * ratio)));
+}
+
 function layoutViews() {
   if (!mainWindow || !whatsappView || !printprepView) return;
   const { width, height } = mainWindow.getContentBounds();
   if (whatsappVisible) {
-    const waWidth = Math.max(320, Math.min(width - 420, Math.round(width * splitRatio)));
+    const waWidth = computeWaWidth(width, splitRatio);
+    const rightX = waWidth + DIVIDER_WIDTH;
+    const rightWidth = Math.max(0, width - rightX);
     whatsappView.setVisible(true);
     whatsappView.setBounds({ x: 0, y: 0, width: waWidth, height });
-    printprepView.setBounds({ x: waWidth, y: 0, width: width - waWidth, height });
+    printprepView.setBounds({ x: rightX, y: 0, width: rightWidth, height });
+    if (dividerView && !dividerView.webContents.isDestroyed()) {
+      dividerView.setVisible(true);
+      if (isDraggingDivider) {
+        dividerView.setBounds({ x: 0, y: 0, width, height });
+        dividerView.webContents.send('divider:state', { dragging: true, lineX: waWidth });
+      } else {
+        dividerView.setBounds({ x: waWidth, y: 0, width: DIVIDER_WIDTH, height });
+      }
+    }
     applyWhatsAppZoom(waWidth);
   } else {
     whatsappView.setVisible(false);
+    if (dividerView && !dividerView.webContents.isDestroyed()) {
+      dividerView.setVisible(false);
+    }
     printprepView.setBounds({ x: 0, y: 0, width, height });
   }
 }
@@ -229,6 +279,7 @@ function buildAppMenu() {
               label: 'Compact (30%)',
               click: () => {
                 splitRatio = 0.3;
+                saveSplitRatio(splitRatio);
                 setWhatsAppVisible(true);
               },
             },
@@ -236,6 +287,7 @@ function buildAppMenu() {
               label: 'Balanced (38%)',
               click: () => {
                 splitRatio = 0.38;
+                saveSplitRatio(splitRatio);
                 setWhatsAppVisible(true);
               },
             },
@@ -243,6 +295,7 @@ function buildAppMenu() {
               label: 'Equal (50%)',
               click: () => {
                 splitRatio = 0.5;
+                saveSplitRatio(splitRatio);
                 setWhatsAppVisible(true);
               },
             },
@@ -345,6 +398,7 @@ function buildAppMenu() {
 
 function createMainWindow() {
   currentAppUrl = loadSavedAppUrl();
+  splitRatio = loadSavedSplitRatio();
 
   const waSession = session.fromPartition('persist:whatsapp');
   const appSession = session.fromPartition('persist:printprep');
@@ -384,11 +438,25 @@ function createMainWindow() {
     },
   });
 
+  // Center draggable vertical splitter bar (renders transparent full-window overlay only during drag)
+  dividerView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'divider-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
   whatsappView.setBackgroundColor('#ffffff');
   printprepView.setBackgroundColor('#f1f5f9');
+  dividerView.setBackgroundColor('#00000000');
 
   mainWindow.contentView.addChildView(whatsappView);
   mainWindow.contentView.addChildView(printprepView);
+  mainWindow.contentView.addChildView(dividerView);
+  void dividerView.webContents.loadFile(path.join(__dirname, 'divider.html'));
 
   // Keep WhatsApp Web zoomed to fit both contact list & chat/files pane inside the narrow split pane
   whatsappView.webContents.on('dom-ready', () => {
@@ -537,10 +605,29 @@ function createMainWindow() {
   bindToggleShortcut(printprepView.webContents);
 
   mainWindow.on('resize', layoutViews);
+  mainWindow.on('blur', () => {
+    if (isDraggingDivider) {
+      isDraggingDivider = false;
+      if (dividerLayoutTimer) {
+        clearTimeout(dividerLayoutTimer);
+        dividerLayoutTimer = null;
+      }
+      if (dividerView && !dividerView.webContents.isDestroyed()) {
+        dividerView.webContents.send('divider:state', { dragging: false });
+      }
+      layoutViews();
+      saveSplitRatio(splitRatio);
+    }
+  });
   mainWindow.on('closed', () => {
+    if (dividerLayoutTimer) {
+      clearTimeout(dividerLayoutTimer);
+      dividerLayoutTimer = null;
+    }
     mainWindow = null;
     whatsappView = null;
     printprepView = null;
+    dividerView = null;
   });
 
   buildAppMenu();
@@ -549,6 +636,64 @@ function createMainWindow() {
   void whatsappView.webContents.loadURL(WHATSAPP_URL);
   loadPrintPrepUrl(currentAppUrl);
 }
+
+ipcMain.on('divider:drag-start', () => {
+  if (!mainWindow || !whatsappVisible || !dividerView || dividerView.webContents.isDestroyed()) {
+    return;
+  }
+  isDraggingDivider = true;
+  const { width, height } = mainWindow.getContentBounds();
+  const waWidth = computeWaWidth(width, splitRatio);
+  dividerView.setBounds({ x: 0, y: 0, width, height });
+  dividerView.webContents.send('divider:state', { dragging: true, lineX: waWidth });
+});
+
+ipcMain.on('divider:drag-move', (_event, rawClientX) => {
+  if (!isDraggingDivider || !mainWindow || !whatsappVisible) return;
+  const clientX = Number(rawClientX);
+  if (!Number.isFinite(clientX)) return;
+  const { width } = mainWindow.getContentBounds();
+  if (width <= 0) return;
+  const nextWaWidth = Math.max(
+    MIN_WA_WIDTH,
+    Math.min(width - MIN_STUDIO_WIDTH - DIVIDER_WIDTH, Math.round(clientX))
+  );
+  splitRatio = Math.max(0.2, Math.min(0.65, nextWaWidth / width));
+  if (dividerView && !dividerView.webContents.isDestroyed()) {
+    dividerView.webContents.send('divider:state', { dragging: true, lineX: nextWaWidth });
+  }
+  if (!dividerLayoutTimer) {
+    dividerLayoutTimer = setTimeout(() => {
+      dividerLayoutTimer = null;
+      layoutViews();
+    }, 32);
+  }
+});
+
+ipcMain.on('divider:drag-end', () => {
+  if (dividerLayoutTimer) {
+    clearTimeout(dividerLayoutTimer);
+    dividerLayoutTimer = null;
+  }
+  if (!isDraggingDivider) return;
+  isDraggingDivider = false;
+  if (dividerView && !dividerView.webContents.isDestroyed()) {
+    dividerView.webContents.send('divider:state', { dragging: false });
+  }
+  layoutViews();
+  saveSplitRatio(splitRatio);
+});
+
+ipcMain.on('divider:reset', () => {
+  if (dividerLayoutTimer) {
+    clearTimeout(dividerLayoutTimer);
+    dividerLayoutTimer = null;
+  }
+  isDraggingDivider = false;
+  splitRatio = DEFAULT_SPLIT_RATIO;
+  saveSplitRatio(splitRatio);
+  layoutViews();
+});
 
 ipcMain.handle('printprep:toggle-whatsapp', (_event, show) => {
   const next = typeof show === 'boolean' ? show : !whatsappVisible;
@@ -560,7 +705,8 @@ ipcMain.handle('printprep:get-whatsapp-visible', () => whatsappVisible);
 ipcMain.handle('printprep:set-split-ratio', (_event, ratio) => {
   const parsed = Number(ratio);
   if (Number.isFinite(parsed)) {
-    splitRatio = Math.max(0.25, Math.min(0.6, parsed));
+    splitRatio = Math.max(0.2, Math.min(0.65, parsed));
+    saveSplitRatio(splitRatio);
     layoutViews();
   }
   return splitRatio;
