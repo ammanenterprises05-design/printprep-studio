@@ -1181,8 +1181,8 @@ export default function App() {
     if (typeof bridge?.setWhatsAppAutoGrab !== 'function') {
       showIntakeNotice(
         lang === 'ta'
-          ? 'Auto-Grab வசதிக்கு புதிய Windows .exe v1.4.3 இன்ஸ்டால் செய்யவும்.'
-          : 'Install Windows .exe v1.4.3 to use Auto-Grab.'
+          ? 'Auto-Grab வசதிக்கு புதிய Windows .exe v1.4.5 இன்ஸ்டால் செய்யவும்.'
+          : 'Install Windows .exe v1.4.5 to use Auto-Grab.'
       );
       return;
     }
@@ -1211,8 +1211,8 @@ export default function App() {
     if (typeof bridge?.grabWhatsAppChatFiles !== 'function') {
       showIntakeNotice(
         lang === 'ta'
-          ? 'Grab Chat Files வசதிக்கு புதிய Windows .exe v1.4.3 இன்ஸ்டால் செய்யவும்.'
-          : 'Install Windows .exe v1.4.3 to use Grab Chat Files.'
+          ? 'Grab Chat Files வசதிக்கு புதிய Windows .exe v1.4.5 இன்ஸ்டால் செய்யவும்.'
+          : 'Install Windows .exe v1.4.5 to use Grab Chat Files.'
       );
       return;
     }
@@ -1220,14 +1220,15 @@ export default function App() {
     try {
       const res = await bridge.grabWhatsAppChatFiles();
       if (!res?.ok) {
+        const reasonTag = res?.reason ? ` (${res.reason.slice(0, 40)})` : '';
         const msg =
           res?.reason === 'NO_CHAT_OPEN'
             ? lang === 'ta'
               ? 'முதலில் WhatsApp-ல் ஒரு கஸ்டமர் சேட்டைத் திறக்கவும்.'
               : 'Open a customer chat in WhatsApp first.'
             : lang === 'ta'
-            ? 'சேட் ஃபைல்களை எடுக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.'
-            : 'Could not grab chat files. Please try again.';
+            ? `சேட் ஃபைல்களை எடுக்க முடியவில்லை${reasonTag}. மீண்டும் முயற்சிக்கவும்.`
+            : `Could not grab chat files${reasonTag}. Please try again.`;
         showIntakeNotice(msg);
         return;
       }
