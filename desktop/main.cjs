@@ -67,6 +67,7 @@ let waAutoGrabLastChatName = '';
 let waAutoGrabAttempts = 0;
 let waGrabInProgress = false;
 const waGrabbedMsgIds = new Set();
+const waRecentUnreadByChat = new Map();
 
 function emitWaAutoStatus(payload) {
   if (!printprepView || printprepView.webContents.isDestroyed()) return;
@@ -1810,17 +1811,21 @@ async function readActiveWhatsAppChatName() {
   }
 }
 
-async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
+async function grabWhatsAppChatFiles({ autoMode = false, expectedUnreadCount = 0 } = {}) {
   if (waGrabInProgress) return { ok: false, reason: 'BUSY' };
   if (!whatsappView || whatsappView.webContents.isDestroyed()) {
     return { ok: false, reason: 'WA_NOT_READY' };
   }
   waGrabInProgress = true;
   try {
-    const skipIds = autoMode ? Array.from(waGrabbedMsgIds) : [];
+    const isAutoMode = Boolean(autoMode);
+    const unreadHint = isAutoMode ? Math.max(0, Math.min(20, Number(expectedUnreadCount) || 0)) : 0;
+    const skipIds = isAutoMode ? Array.from(waGrabbedMsgIds) : [];
     const result = await whatsappView.webContents.executeJavaScript(
       `
       (async () => {
+        const isAutoMode = ${isAutoMode ? 'true' : 'false'};
+        const unreadHint = ${unreadHint};
         const skipSet = new Set(${JSON.stringify(skipIds)});
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const main = document.querySelector('#main');
@@ -2090,11 +2095,179 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
           return 'row_' + idx + '_' + txt;
         };
 
+        // --- STRICT "NEW CUSTOMER FILES ONLY" CHECK FOR AUTO-GRAB ---
+        const isSelfChat = /\\(you\\)$/i.test(chatName) || /^you$/i.test(chatName) || /\\(நீங்கள்\\)/i.test(chatName);
+        const now = new Date();
+        const nowYear = now.getFullYear();
+        const nowMonth = now.getMonth() + 1;
+        const nowDay = now.getDate();
+        const nowMin = now.getHours() * 60 + now.getMinutes();
+
+        const TODAY_CHIP_RE = /^(today|இன்று)$/i;
+        const OLDER_WORD_RE = /^(yesterday|நேற்று|monday|tuesday|wednesday|thursday|friday|saturday|sunday|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி|ஞாயிறு)$/i;
+        const NUMERIC_DATE_RE = /^(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{2,4})$/;
+        const MONTH_DATE_RE = /^(\\d{1,2})\\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/i;
+        const UNREAD_BANNER_RE = /^(\\d+\\s+)?unread\\s+messages?$|^படிக்காத\\s+செய்தி/i;
+        const PRE_PLAIN_RE = /^\\[(\\d{1,2}):(\\d{2})(?:\\s*([ap]\\.?m\\.?))?,\\s*(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{2,4})\\]/i;
+        const TIME_ONLY_RE = /^(\\d{1,2}):(\\d{2})(?:\\s*([ap]\\.?m\\.?))?$/i;
+
+        const isTodayNumericDate = (a, b, yrRaw) => {
+          const yr = yrRaw < 100 ? 2000 + yrRaw : yrRaw;
+          if (yr !== nowYear) return false;
+          return (a === nowDay && b === nowMonth) || (a === nowMonth && b === nowDay);
+        };
+
+        const parseClockMin = (hhRaw, mmRaw, ampmRaw) => {
+          let hh = parseInt(hhRaw, 10);
+          const mm = parseInt(mmRaw, 10);
+          if (Number.isNaN(hh) || Number.isNaN(mm) || mm < 0 || mm > 59) return null;
+          if (ampmRaw) {
+            const ap = ampmRaw.replace(/\\./g, '').toLowerCase();
+            if (ap === 'pm' && hh < 12) hh += 12;
+            if (ap === 'am' && hh === 12) hh = 0;
+          }
+          if (hh < 0 || hh > 23) return null;
+          return hh * 60 + mm;
+        };
+
+        const classifyDateChip = (txt) => {
+          if (!txt || txt.length > 36) return '';
+          if (TODAY_CHIP_RE.test(txt)) return 'today';
+          if (OLDER_WORD_RE.test(txt)) return 'older';
+          const numM = txt.match(NUMERIC_DATE_RE);
+          if (numM) {
+            return isTodayNumericDate(parseInt(numM[1], 10), parseInt(numM[2], 10), parseInt(numM[3], 10))
+              ? 'today'
+              : 'older';
+          }
+          const monM = txt.match(MONTH_DATE_RE);
+          if (monM) {
+            const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+            const mIdx = months.indexOf(monM[2].slice(0, 3).toLowerCase()) + 1;
+            const dNum = parseInt(monM[1], 10);
+            return dNum === nowDay && mIdx === nowMonth ? 'today' : 'older';
+          }
+          return '';
+        };
+
+        // Find WhatsApp's "X UNREAD MESSAGES" divider if currently rendered inside #main
+        let unreadBannerEl = null;
+        if (isAutoMode) {
+          const allBannerCands = Array.from(main.querySelectorAll('div, span'));
+          for (let b = allBannerCands.length - 1; b >= 0; b--) {
+            const el = allBannerCands[b];
+            if (el.children.length > 1) continue;
+            const t = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (t && t.length <= 40 && UNREAD_BANNER_RE.test(t)) {
+              unreadBannerEl = el;
+              break;
+            }
+          }
+        }
+
+        // Build per-row date state by scanning date divider chips inside #main
+        const dateChips = [];
+        if (isAutoMode) {
+          const chipCands = Array.from(main.querySelectorAll('div[role="row"], span, div'));
+          for (const el of chipCands) {
+            if (el.children.length > 2) continue;
+            if (el.closest('header, footer, [data-testid="msg-meta"]')) continue;
+            if (el.getAttribute('data-id')) continue;
+            if (el.closest('[data-id]')) continue;
+            const t = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+            const cls = classifyDateChip(t);
+            if (cls) dateChips.push({ el, cls });
+          }
+        }
+
+        const getRowDateState = (row) => {
+          let state = 'unknown';
+          for (const chip of dateChips) {
+            const pos = chip.el.compareDocumentPosition(row);
+            if (pos & Node.DOCUMENT_POSITION_FOLLOWING) {
+              state = chip.cls;
+            }
+          }
+          return state;
+        };
+
+        const isRowBelowUnread = (row) => {
+          if (!unreadBannerEl) return false;
+          const pos = unreadBannerEl.compareDocumentPosition(row);
+          return Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING);
+        };
+
+        const getRowAgeMinutes = (row, dateState) => {
+          const preEl = row.hasAttribute('data-pre-plain-text')
+            ? row
+            : row.querySelector('[data-pre-plain-text]');
+          if (preEl) {
+            const pre = (preEl.getAttribute('data-pre-plain-text') || '').trim();
+            const pm = pre.match(PRE_PLAIN_RE);
+            if (pm) {
+              const p1 = parseInt(pm[4], 10);
+              const p2 = parseInt(pm[5], 10);
+              const yr = parseInt(pm[6], 10);
+              if (!isTodayNumericDate(p1, p2, yr)) return 99999;
+              const msgMin = parseClockMin(pm[1], pm[2], pm[3]);
+              if (msgMin !== null) return nowMin - msgMin;
+            }
+          }
+
+          if (dateState === 'older') return 99999;
+          if (dateState !== 'today') return null;
+
+          const metaSpans = Array.from(row.querySelectorAll('[data-testid="msg-meta"] span, span'));
+          for (let s = metaSpans.length - 1; s >= 0; s--) {
+            const t = (metaSpans[s].textContent || '').replace(/\\s+/g, ' ').trim();
+            const tm = t.match(TIME_ONLY_RE);
+            if (tm) {
+              const msgMin = parseClockMin(tm[1], tm[2], tm[3]);
+              if (msgMin !== null) return nowMin - msgMin;
+            }
+          }
+          return null;
+        };
+
+        const isOutgoingRow = (row, msgId) => {
+          if (msgId && msgId.startsWith('true_')) return true;
+          const hasOut = row.classList.contains('message-out') || Boolean(row.querySelector('.message-out'));
+          const hasIn = row.classList.contains('message-in') || Boolean(row.querySelector('.message-in'));
+          return hasOut && !hasIn;
+        };
+
+        // Pre-mark the last N incoming rows covered by a fresh #pane-side unread badge count
+        const unreadHintRowIdxSet = new Set();
+        if (isAutoMode && !unreadBannerEl && unreadHint > 0) {
+          const cap = Math.min(unreadHint + 2, 16);
+          let counted = 0;
+          for (let j = recentRows.length - 1; j >= 0 && counted < cap; j--) {
+            const r = recentRows[j];
+            const id = getRowMsgId(r, j);
+            if (!isSelfChat && isOutgoingRow(r, id)) continue;
+            if (getRowDateState(r) === 'older') continue;
+            unreadHintRowIdxSet.add(j);
+            counted += 1;
+          }
+        }
+
         for (let i = recentRows.length - 1; i >= 0; i--) {
           if (inlineDocTargets.length + contextDocTargets.length >= 16 && imgEntries.length >= 16) break;
           const row = recentRows[i];
           const msgId = getRowMsgId(row, i);
           if (skipSet.has(msgId)) continue;
+
+          if (isAutoMode) {
+            if (!isSelfChat && isOutgoingRow(row, msgId)) continue;
+            const belowUnread = isRowBelowUnread(row);
+            const inUnreadHint = unreadHintRowIdxSet.has(i);
+            const dateState = getRowDateState(row);
+            if (!belowUnread && !inUnreadHint) {
+              const ageMin = getRowAgeMinutes(row, dateState);
+              // Only auto-grab files sent TODAY within the last 20 minutes (5-min clock skew margin)
+              if (ageMin === null || ageMin < -5 || ageMin > 20) continue;
+            }
+          }
 
           let hasDoc = false;
           let hasImg = false;
@@ -2354,9 +2527,43 @@ function startWaAutoGrabWatcher() {
             : lastRow
             ? (lastRow.textContent || '').slice(0, 32)
             : '';
-          return { hasMain: true, name, lastId, rowCount: Math.max(rows.length, idNodes.length) };
+
+          // Track unread counts from the left chat list so opening an unread chat grabs ONLY that new batch
+          const unreadMap = {};
+          const sidePane = document.querySelector('#pane-side');
+          if (sidePane) {
+            const chatItems = sidePane.querySelectorAll('div[role="listitem"], div[role="row"], [data-testid="cell-frame-container"]');
+            for (const item of chatItems) {
+              const badge = item.querySelector('span[aria-label*="unread" i], [aria-label*="படிக்காத"], [data-testid="icon-unread-count"]');
+              if (!badge) continue;
+              const titleEl = item.querySelector('span[dir="auto"][title], span[title]');
+              const cName = (titleEl?.getAttribute('title') || '').trim();
+              if (!cName) continue;
+              const aria = badge.getAttribute('aria-label') || '';
+              const m = aria.match(/(\\d+)/) || (badge.textContent || '').match(/(\\d+)/);
+              const cnt = m ? parseInt(m[1], 10) : 1;
+              if (cnt > 0) unreadMap[cName] = Math.min(cnt, 20);
+            }
+          }
+
+          return { hasMain: true, name, lastId, rowCount: Math.max(rows.length, idNodes.length), unreadMap };
         })()
       `);
+
+      // Refresh short-lived unread badge cache (expires after 90s)
+      const nowMs = Date.now();
+      if (snap && snap.unreadMap && typeof snap.unreadMap === 'object') {
+        for (const [cName, cnt] of Object.entries(snap.unreadMap)) {
+          waRecentUnreadByChat.set(String(cName).toLowerCase(), {
+            count: Number(cnt) || 1,
+            seenAtMs: nowMs,
+          });
+        }
+      }
+      for (const [k, v] of waRecentUnreadByChat.entries()) {
+        if (nowMs - v.seenAtMs > 90_000) waRecentUnreadByChat.delete(k);
+      }
+
       if (!snap || !snap.hasMain) {
         waAutoGrabLastChatKey = '';
         waAutoGrabLastChatName = '';
@@ -2381,12 +2588,19 @@ function startWaAutoGrabWatcher() {
 
       if (!waAutoGrabEnabled) return;
       waAutoGrabAttempts += 1;
-      const res = await grabWhatsAppChatFiles({ autoMode: true });
+
+      const chatKeyLower = snap.name.toLowerCase();
+      const unreadEntry = waRecentUnreadByChat.get(chatKeyLower);
+      const expectedUnreadCount =
+        unreadEntry && Date.now() - unreadEntry.seenAtMs < 90_000 ? unreadEntry.count : 0;
+
+      const res = await grabWhatsAppChatFiles({ autoMode: true, expectedUnreadCount });
       if (!res || !res.ok) return;
 
       const grabbedTotal = (res.docsTriggered || 0) + (res.imagesGrabbed || 0);
       if (grabbedTotal > 0) {
         waAutoGrabAttempts = 5;
+        waRecentUnreadByChat.delete(chatKeyLower);
         emitWaAutoStatus({
           status: 'grabbed',
           chatName: res.chatName || snap.name,
@@ -2394,14 +2608,8 @@ function startWaAutoGrabWatcher() {
           docsTriggered: res.docsTriggered || 0,
           imagesGrabbed: res.imagesGrabbed || 0,
         });
-      } else if (waAutoGrabAttempts === 5 && chatChanged) {
-        emitWaAutoStatus({
-          status: 'empty',
-          chatName: res.chatName || snap.name,
-          count: 0,
-          rowsCount: res.rowsCount || 0,
-          docCandidates: (res.inlineDocCandidates || 0) + (res.contextDocCandidates || 0),
-        });
+      } else if (waAutoGrabAttempts >= 5) {
+        waRecentUnreadByChat.delete(chatKeyLower);
       }
     } catch {
       // Ignore transient DOM state during navigation
@@ -2422,6 +2630,7 @@ ipcMain.handle('printprep:set-whatsapp-auto-grab', (_event, enabled) => {
     startWaAutoGrabWatcher();
   } else {
     stopWaAutoGrabWatcher();
+    waRecentUnreadByChat.clear();
   }
   return waAutoGrabEnabled;
 });
