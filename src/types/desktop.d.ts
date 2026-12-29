@@ -21,6 +21,20 @@ export interface DesktopGrabChatResult {
   docsTriggered?: number;
   imagesGrabbed?: number;
   reason?: string;
+  rowsCount?: number;
+  inlineDocCandidates?: number;
+  contextDocCandidates?: number;
+  imgCandidates?: number;
+}
+
+export interface DesktopWaAutoStatusEvent {
+  status: 'grabbed' | 'empty';
+  chatName?: string;
+  count?: number;
+  docsTriggered?: number;
+  imagesGrabbed?: number;
+  rowsCount?: number;
+  docCandidates?: number;
 }
 
 export interface DesktopPrinterInfo {
@@ -103,6 +117,9 @@ export interface PrintPrepDesktopBridge {
   getDownloadsPath: () => Promise<string>;
   grabWhatsAppChatFiles?: () => Promise<DesktopGrabChatResult>;
   setWhatsAppAutoGrab?: (enabled: boolean) => Promise<boolean>;
+  onWhatsAppAutoStatus?: (
+    callback: (event: DesktopWaAutoStatusEvent) => void
+  ) => () => void;
   getAppUrl?: () => Promise<string>;
   saveAndLoadAppUrl?: (url: string) => Promise<string | null>;
   retryAppUrl?: () => Promise<string>;

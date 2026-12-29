@@ -63,9 +63,19 @@ let lastWaChatName = 'WhatsApp Chat';
 let waAutoGrabEnabled = false;
 let waAutoGrabTimer = null;
 let waAutoGrabLastChatKey = '';
+let waAutoGrabLastChatName = '';
 let waAutoGrabAttempts = 0;
 let waGrabInProgress = false;
 const waGrabbedMsgIds = new Set();
+
+function emitWaAutoStatus(payload) {
+  if (!printprepView || printprepView.webContents.isDestroyed()) return;
+  try {
+    printprepView.webContents.send('printprep:wa-auto-status', payload);
+  } catch {
+    // Ignore transient IPC send errors
+  }
+}
 
 function rememberWaMsgId(id) {
   if (!id) return;
@@ -167,10 +177,38 @@ function getUniqueFilePath(dir, rawName) {
   return candidate;
 }
 
+const SUPPORTED_MIME_EXT_MAP = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-excel': '.xls',
+  'text/csv': '.csv',
+};
+
 function inferMimeType(filePath, itemMime) {
   if (itemMime && itemMime !== 'application/octet-stream') return itemMime;
   const ext = path.extname(filePath).toLowerCase();
   return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+function isSupportedDownload(fileName, itemMime) {
+  if (SUPPORTED_EXT_RE.test(fileName)) return true;
+  const cleanMime = String(itemMime || '').split(';')[0].trim().toLowerCase();
+  return Boolean(SUPPORTED_MIME_EXT_MAP[cleanMime]);
+}
+
+function ensureDownloadExtension(rawName, itemMime) {
+  const safeBase = path.basename(rawName || `whatsapp_file_${Date.now()}`);
+  if (SUPPORTED_EXT_RE.test(safeBase)) return safeBase;
+  const cleanMime = String(itemMime || '').split(';')[0].trim().toLowerCase();
+  const inferredExt = SUPPORTED_MIME_EXT_MAP[cleanMime];
+  if (inferredExt) return `${safeBase}${inferredExt}`;
+  return safeBase;
 }
 
 function computeWhatsAppZoom(waWidth) {
@@ -482,6 +520,8 @@ function createMainWindow() {
   whatsappView.webContents.on('did-finish-load', () => {
     applyWhatsAppZoom(lastAppliedWaWidth, true);
     injectWhatsAppCompactCss();
+    waAutoGrabLastChatKey = '';
+    waAutoGrabAttempts = 0;
   });
   whatsappView.webContents.on('did-navigate-in-page', () => {
     applyWhatsAppZoom(lastAppliedWaWidth, true);
@@ -535,12 +575,13 @@ function createMainWindow() {
   // Intercept WhatsApp Web downloads and push supported files straight into PrintPrep Studio
   waSession.on('will-download', (_event, item) => {
     const downloadsDir = getDownloadsDir();
-    const origName = item.getFilename();
+    const itemMime = item.getMimeType();
+    const origName = ensureDownloadExtension(item.getFilename(), itemMime);
     const savePath = getUniqueFilePath(downloadsDir, origName);
     item.setSavePath(savePath);
 
     const baseName = path.basename(savePath);
-    const isSupported = SUPPORTED_EXT_RE.test(baseName);
+    const isSupported = isSupportedDownload(baseName, itemMime);
     const capturedChatName = lastWaChatName || 'WhatsApp Chat';
 
     // Refresh active chat name in the background for subsequent downloads
@@ -1747,14 +1788,20 @@ async function readActiveWhatsAppChatName() {
         if (!main) return '';
         const header = main.querySelector('header');
         if (!header) return '';
-        const el =
-          header.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
-          header.querySelector('span[dir="auto"][title]') ||
-          header.querySelector('span[title]') ||
-          header.querySelector('div[role="button"] span[dir="auto"]') ||
-          header.querySelector('span[dir="auto"]');
-        const raw = (el?.getAttribute('title') || el?.textContent || '').trim();
-        return raw.slice(0, 60);
+        const bad = /^(online|typing\\.{0,3}|recording audio\\.{0,3}|click here for contact info|last seen.*|select messages)$/i;
+        const candidates = [
+          header.querySelector('[data-testid="conversation-info-header-chat-title"]'),
+          header.querySelector('span[dir="auto"][title]'),
+          header.querySelector('h2'),
+          header.querySelector('div[role="button"] span[dir="auto"]'),
+          header.querySelector('span[title]'),
+          header.querySelector('span[dir="auto"]'),
+        ];
+        for (const el of candidates) {
+          const raw = (el?.getAttribute?.('title') || el?.textContent || '').trim();
+          if (raw && !bad.test(raw)) return raw.slice(0, 60);
+        }
+        return '';
       })()
     `);
     return typeof name === 'string' ? name.trim() : '';
@@ -1775,23 +1822,36 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
       `
       (async () => {
         const skipSet = new Set(${JSON.stringify(skipIds)});
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const main = document.querySelector('#main');
         if (!main) return { ok: false, reason: 'NO_CHAT_OPEN' };
-        const header = main.querySelector('header');
-        const titleEl = header
-          ? header.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
-            header.querySelector('span[dir="auto"][title]') ||
-            header.querySelector('span[title]') ||
-            header.querySelector('div[role="button"] span[dir="auto"]') ||
-            header.querySelector('span[dir="auto"]')
-          : null;
-        const chatName = ((titleEl?.getAttribute('title') || titleEl?.textContent || '').trim() || 'WhatsApp Chat').slice(0, 60);
 
-        const rawRows = Array.from(main.querySelectorAll('div[role="row"], div.message-in, div.message-out'));
-        let rows = rawRows.filter((el) => {
-          if (el.getAttribute('role') === 'row') return true;
-          return !el.parentElement?.closest('div[role="row"], div.message-in, div.message-out');
-        });
+        const header = main.querySelector('header');
+        const badTitleRe = /^(online|typing\\.{0,3}|recording audio\\.{0,3}|click here for contact info|last seen.*|select messages)$/i;
+        let chatName = 'WhatsApp Chat';
+        if (header) {
+          const titleCandidates = [
+            header.querySelector('[data-testid="conversation-info-header-chat-title"]'),
+            header.querySelector('span[dir="auto"][title]'),
+            header.querySelector('h2'),
+            header.querySelector('div[role="button"] span[dir="auto"]'),
+            header.querySelector('span[title]'),
+            header.querySelector('span[dir="auto"]'),
+          ];
+          for (const tc of titleCandidates) {
+            const raw = (tc?.getAttribute?.('title') || tc?.textContent || '').trim();
+            if (raw && !badTitleRe.test(raw)) {
+              chatName = raw.slice(0, 60);
+              break;
+            }
+          }
+        }
+
+        // Collect real message rows (preferring innermost unique message containers)
+        let rows = Array.from(main.querySelectorAll('div[role="row"]'));
+        if (rows.length === 0) {
+          rows = Array.from(main.querySelectorAll('div.message-in, div.message-out'));
+        }
         if (rows.length === 0) {
           rows = Array.from(main.querySelectorAll('[data-id]')).filter(
             (el) => !el.parentElement?.closest('[data-id]')
@@ -1799,17 +1859,20 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
         }
         const recentRows = rows.slice(-24);
 
-        const docTargets = [];
-        const imgEntries = [];
-        const succeededIds = [];
-        const seenBlobSrcs = new Set();
+        const DOC_EXT_RE = /\\.(pdf|docx?|xlsx?|csv|pptx?|rtf|odt|ods)\\b/i;
+        const DOC_HINT_RE = /\\b(pdf|docx?|xlsx?|pptx?|csv)\\b[\\s\\S]{0,40}\\b(pages?|kb|mb|bytes)\\b|\\b(pages?|kb|mb)\\b[\\s\\S]{0,40}\\b(pdf|docx?|xlsx?|pptx?|csv)\\b/i;
+        const MENU_DL_RE = /^(download|save as|save|பதிவிறக்கு|பதிவிறக்கம்)$/i;
 
         const fireClick = (el) => {
+          if (!el) return false;
           try {
-            el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
-            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-            el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
-            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            const rect = el.getBoundingClientRect();
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+            el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
             el.click();
             return true;
           } catch {
@@ -1822,91 +1885,292 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
           }
         };
 
-        const isExplicitDownloadIcon = (el) => {
+        const fireHover = (el) => {
+          if (!el) return;
+          try {
+            const rect = el.getBoundingClientRect();
+            const cx = rect.left + Math.max(4, rect.width - 24);
+            const cy = rect.top + Math.min(20, rect.height / 2);
+            const opts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: window };
+            el.dispatchEvent(new PointerEvent('pointerover', opts));
+            el.dispatchEvent(new MouseEvent('mouseover', opts));
+            el.dispatchEvent(new PointerEvent('pointerenter', { ...opts, bubbles: false }));
+            el.dispatchEvent(new MouseEvent('mouseenter', { ...opts, bubbles: false }));
+            el.dispatchEvent(new MouseEvent('mousemove', opts));
+          } catch {}
+        };
+
+        const closeOpenMenu = () => {
+          try {
+            const target = document.activeElement || document.body;
+            target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+            document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+          } catch {}
+        };
+
+        const hasDownloadSignal = (el) => {
           if (!el) return false;
           const icon = (el.getAttribute('data-icon') || '').toLowerCase();
           if (icon.includes('download')) return true;
           const aria = (el.getAttribute('aria-label') || '').toLowerCase();
           const title = (el.getAttribute('title') || '').toLowerCase();
           const testId = (el.getAttribute('data-testid') || '').toLowerCase();
-          if (aria.includes('download') || title.includes('download') || testId.includes('download')) {
+          if (
+            aria.includes('download') ||
+            aria.includes('பதிவிற') ||
+            title.includes('download') ||
+            testId.includes('download')
+          ) {
             return true;
           }
+          const svgTitle = (el.querySelector('title')?.textContent || '').toLowerCase();
+          if (svgTitle.includes('download')) return true;
           return false;
         };
 
-        // Strictly click ONLY the small dedicated Download icon button — NEVER the whole bubble/thumb
-        // (clicking the bubble opens the PDF preview inside WhatsApp Web instead of downloading!)
-        const findDocumentDownloadButton = (row) => {
-          const candidates = Array.from(
-            row.querySelectorAll('[data-icon*="download"], button[aria-label*="download" i], [role="button"][aria-label*="download" i], button[title*="download" i], [role="button"][title*="download" i], [data-testid*="download"]')
+        const isVoiceOrAudioRow = (row) => {
+          return Boolean(
+            row.querySelector('[data-icon*="ptt"], [data-icon*="audio-play"], [data-testid*="audio-play"], audio')
           );
+        };
+
+        // Method 1: Small explicit inline Download icon button ONLY (never whole bubble/card)
+        const findInlineDownloadButton = (row) => {
+          if (isVoiceOrAudioRow(row)) return null;
+          const selectors = [
+            '[data-icon*="download"]',
+            'button[aria-label*="download" i]',
+            '[role="button"][aria-label*="download" i]',
+            'button[title*="download" i]',
+            '[role="button"][title*="download" i]',
+            '[data-testid*="download"]',
+            'button[aria-label*="பதிவிற"]',
+            '[role="button"][aria-label*="பதிவிற"]',
+          ].join(',');
+          const candidates = Array.from(row.querySelectorAll(selectors));
+          for (const svgTitle of Array.from(row.querySelectorAll('svg title'))) {
+            if ((svgTitle.textContent || '').toLowerCase().includes('download')) {
+              const wrap = svgTitle.closest('button, [role="button"], span[data-icon]') || svgTitle.parentElement;
+              if (wrap) candidates.push(wrap);
+            }
+          }
           for (const node of candidates) {
-            if (!isExplicitDownloadIcon(node)) continue;
+            if (!hasDownloadSignal(node)) continue;
+            if (node.closest('header, footer')) continue;
             const target = node.closest('button, [role="button"]') || node;
             const rect = target.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) continue;
-            // Guard against matching an entire full-width document card wrapper
-            if (rect.width > 96 || rect.height > 96) continue;
+            if (rect.width > 120 || rect.height > 120) continue;
             return target;
           }
           return null;
         };
 
-        for (let i = recentRows.length - 1; i >= 0; i--) {
-          if (docTargets.length >= 12 && imgEntries.length >= 12) break;
-          const row = recentRows[i];
+        const isLikelyDocumentRow = (row) => {
+          if (isVoiceOrAudioRow(row)) return false;
+          if (
+            row.querySelector(
+              '[data-testid*="document"], [data-icon*="document"], [data-icon*="doc-"], [data-icon*="pdf"], [data-icon*="xls"], [aria-label*="document" i]'
+            )
+          ) {
+            return true;
+          }
+          const titledEls = Array.from(row.querySelectorAll('[title]'));
+          for (const el of titledEls) {
+            const t = el.getAttribute('title') || '';
+            if (DOC_EXT_RE.test(t)) return true;
+          }
+          const txt = (row.innerText || row.textContent || '').slice(0, 400);
+          return DOC_EXT_RE.test(txt) || DOC_HINT_RE.test(txt);
+        };
+
+        const findChevronMenuButton = (row) => {
+          const selectors = [
+            '[data-icon*="down-context"]',
+            '[data-icon*="chevron-down"]',
+            '[data-icon*="angle-down"]',
+            '[data-testid*="down-context"]',
+            '[data-testid*="msg-menu"]',
+            '[aria-label*="context menu" i]',
+            '[aria-label*="open menu" i]',
+            'button[aria-label="Menu" i]',
+            '[role="button"][aria-label="Menu" i]',
+            'button[aria-label="Options" i]',
+            '[role="button"][aria-label="Options" i]',
+          ].join(',');
+          const nodes = Array.from(row.querySelectorAll(selectors));
+          for (const node of nodes) {
+            if (node.closest('header, footer')) continue;
+            const target = node.closest('button, [role="button"]') || node;
+            const rect = target.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            if (rect.width > 56 || rect.height > 56) continue;
+            return target;
+          }
+          return null;
+        };
+
+        const findMenuDownloadItem = () => {
+          const sidePane = document.querySelector('#pane-side');
+          const menuContainers = Array.from(
+            document.querySelectorAll('[role="menu"], [role="application"], [data-testid*="dropdown"], [data-testid*="menu"], [data-animate-dropdown-item], ul')
+          );
+          const candidatePool = [];
+          for (const box of menuContainers) {
+            if (sidePane && sidePane.contains(box)) continue;
+            const items = box.querySelectorAll('[role="menuitem"], [role="button"], button, li, div[aria-label]');
+            for (const it of items) candidatePool.push(it);
+            if (box.getAttribute('data-animate-dropdown-item') !== null) {
+              candidatePool.push(box);
+            }
+          }
+          // Fallback: check body-level floating buttons outside #pane-side and #main header/footer
+          for (const it of candidatePool) {
+            const rect = it.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0 || rect.height > 72 || rect.width > 320) continue;
+            const label = (it.getAttribute('aria-label') || '').trim();
+            const text = (it.innerText || it.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (MENU_DL_RE.test(label) || MENU_DL_RE.test(text)) {
+              return it.closest('[role="menuitem"], [role="button"], button, li') || it;
+            }
+          }
+          return null;
+        };
+
+        // Method 2: Hover doc message -> open tiny chevron context menu -> click "Download"
+        // (Downloads cached/already-downloaded PDFs cleanly via will-download, NEVER opening WA preview!)
+        const triggerDocContextMenuDownload = async (row) => {
+          const hoverTarget = row.querySelector('div.message-in, div.message-out, [data-testid="msg-container"]') || row;
+          let chevron = findChevronMenuButton(row);
+          if (!chevron) {
+            try {
+              row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            } catch {}
+            fireHover(row);
+            fireHover(hoverTarget);
+            for (let step = 0; step < 9; step++) {
+              await sleep(25);
+              chevron = findChevronMenuButton(row);
+              if (chevron) break;
+              if (step === 3) {
+                fireHover(hoverTarget);
+              }
+            }
+          }
+          if (!chevron) return false;
+          fireClick(chevron);
+
+          let dlItem = null;
+          for (let step = 0; step < 16; step++) {
+            await sleep(25);
+            dlItem = findMenuDownloadItem();
+            if (dlItem) break;
+          }
+          if (dlItem) {
+            fireClick(dlItem);
+            await sleep(45);
+            return true;
+          }
+          closeOpenMenu();
+          await sleep(20);
+          return false;
+        };
+
+        const inlineDocTargets = [];
+        const contextDocTargets = [];
+        const imgEntries = [];
+        const succeededMeta = [];
+        const seenBlobSrcs = new Set();
+
+        const getRowMsgId = (row, idx) => {
           const idHolder = row.hasAttribute('data-id') ? row : row.querySelector('[data-id]');
-          const msgId = (idHolder && idHolder.getAttribute('data-id')) || ('row_' + i + '_' + (row.textContent || '').slice(0, 24));
+          const rawId = idHolder && idHolder.getAttribute('data-id');
+          if (rawId) return rawId;
+          const txt = (row.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 32);
+          return 'row_' + idx + '_' + txt;
+        };
+
+        for (let i = recentRows.length - 1; i >= 0; i--) {
+          if (inlineDocTargets.length + contextDocTargets.length >= 16 && imgEntries.length >= 16) break;
+          const row = recentRows[i];
+          const msgId = getRowMsgId(row, i);
           if (skipSet.has(msgId)) continue;
 
-          // 1. Explicit document download button only
           let hasDoc = false;
-          if (docTargets.length < 12) {
-            const docBtn = findDocumentDownloadButton(row);
-            if (docBtn) {
-              docTargets.push({ el: docBtn, msgId });
+          let hasImg = false;
+          const isDocRow = isLikelyDocumentRow(row);
+
+          // 1. Check inline download button first (works for both new un-downloaded PDFs and HD un-downloaded photos)
+          if (inlineDocTargets.length + contextDocTargets.length < 16) {
+            const inlineBtn = findInlineDownloadButton(row);
+            if (inlineBtn) {
+              inlineDocTargets.push({ el: inlineBtn, msgId });
+              hasDoc = true;
+            } else if (isDocRow) {
+              contextDocTargets.push({ row, msgId });
               hasDoc = true;
             }
           }
 
-          // 2. Visible images (blob: or large data:image/, skipping tiny icons/emojis/avatars/stickers)
-          let hasImg = false;
-          const imgs = Array.from(row.querySelectorAll('img'));
-          for (const img of imgs) {
-            if (imgEntries.length >= 12) break;
-            const src = img.currentSrc || img.src || '';
-            if (!src || (!src.startsWith('blob:') && !src.startsWith('data:image/'))) continue;
-            if (seenBlobSrcs.has(src)) continue;
-            if (img.closest('[data-testid="msg-meta"], [data-icon], .sticker')) continue;
-            const nw = img.naturalWidth || 0;
-            const nh = img.naturalHeight || 0;
-            if (nw < 150 || nh < 150) continue;
-            seenBlobSrcs.add(src);
-            imgEntries.push({ img, src, msgId });
-            hasImg = true;
+          // 2. Skip image scraping if this row is a document or already triggered an inline download
+          //    (prevents PDF cover thumbnails / blurred previews from duplicating into Studio)
+          if (!hasDoc && !isDocRow && imgEntries.length < 16) {
+            const isStickerRow = Boolean(row.querySelector('[data-testid*="sticker"], [class*="sticker"]'));
+            if (!isStickerRow) {
+              const imgs = Array.from(row.querySelectorAll('img'));
+              for (const img of imgs) {
+                if (imgEntries.length >= 16) break;
+                if (img.closest('header, footer, [data-testid="msg-meta"], [data-icon], .sticker, [data-testid*="sticker"]')) continue;
+                const src = img.currentSrc || img.src || '';
+                if (!src) continue;
+                if (src.includes('static.whatsapp.net') || src.includes('/emoji/') || src.includes('pps.whatsapp.net')) continue;
+                if (!src.startsWith('blob:') && !src.startsWith('data:image/') && !src.startsWith('https://')) continue;
+                if (seenBlobSrcs.has(src)) continue;
+                const nw = img.naturalWidth || 0;
+                const nh = img.naturalHeight || 0;
+                if (nw < 100 || nh < 100) continue;
+                seenBlobSrcs.add(src);
+                imgEntries.push({ img, src, msgId });
+                hasImg = true;
+              }
+            }
           }
 
           if (hasDoc || hasImg) {
-            succeededIds.push({ msgId, hasDoc, hasImg });
+            succeededMeta.push({ msgId, hasDoc, hasImg });
           }
         }
 
-        // Trigger document downloads quickly (60ms stagger) oldest-to-newest
-        const orderedDocs = docTargets.reverse();
-        let docsTriggered = 0;
         const confirmedDocIds = new Set();
-        for (const item of orderedDocs) {
+        let docsTriggered = 0;
+
+        // Fire inline download buttons oldest-to-newest quickly
+        for (const item of inlineDocTargets.reverse()) {
           if (fireClick(item.el)) {
             docsTriggered += 1;
             confirmedDocIds.add(item.msgId);
-            if (orderedDocs.length > 1) {
-              await new Promise((r) => setTimeout(r, 60));
-            }
+            await sleep(55);
           }
         }
 
-        // Capture ALL visible images IN PARALLEL for instant transfer
+        // Fire context-menu downloads sequentially (safe, never opens PDF preview!)
+        const orderedContextDocs = contextDocTargets.reverse();
+        if (orderedContextDocs.length > 0) {
+          try {
+            for (const item of orderedContextDocs) {
+              const ok = await triggerDocContextMenuDownload(item.row);
+              if (ok) {
+                docsTriggered += 1;
+                confirmedDocIds.add(item.msgId);
+                await sleep(50);
+              }
+            }
+          } finally {
+            closeOpenMenu();
+          }
+        }
+
+        // Capture all visible images IN PARALLEL
         const orderedImgs = imgEntries.reverse();
         const confirmedImgIds = new Set();
         const imgResults = await Promise.all(
@@ -1922,7 +2186,7 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
               }
             }
 
-            if (!base64 && entry.src.startsWith('blob:')) {
+            if (!base64 && (entry.src.startsWith('blob:') || entry.src.startsWith('https://'))) {
               try {
                 const resp = await fetch(entry.src);
                 const blob = await resp.blob();
@@ -1943,7 +2207,7 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
               } catch {}
             }
 
-            if (!base64 && entry.img && entry.img.complete && entry.img.naturalWidth >= 150) {
+            if (!base64 && entry.img && entry.img.complete && entry.img.naturalWidth >= 100) {
               try {
                 const c = document.createElement('canvas');
                 c.width = entry.img.naturalWidth;
@@ -1975,11 +2239,21 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
         );
         const images = imgResults.filter(Boolean);
 
-        const touchedIds = succeededIds
+        const touchedIds = succeededMeta
           .filter((x) => (x.hasDoc && confirmedDocIds.has(x.msgId)) || (x.hasImg && confirmedImgIds.has(x.msgId)))
           .map((x) => x.msgId);
 
-        return { ok: true, chatName, docsTriggered, images, touchedIds, rowsCount: recentRows.length };
+        return {
+          ok: true,
+          chatName,
+          docsTriggered,
+          images,
+          touchedIds,
+          rowsCount: recentRows.length,
+          inlineDocCandidates: inlineDocTargets.length,
+          contextDocCandidates: contextDocTargets.length,
+          imgCandidates: imgEntries.length,
+        };
       })()
       `,
       true
@@ -2022,6 +2296,10 @@ async function grabWhatsAppChatFiles({ autoMode = false } = {}) {
       chatName,
       docsTriggered: Number(result.docsTriggered || 0),
       imagesGrabbed,
+      rowsCount: Number(result.rowsCount || 0),
+      inlineDocCandidates: Number(result.inlineDocCandidates || 0),
+      contextDocCandidates: Number(result.contextDocCandidates || 0),
+      imgCandidates: Number(result.imgCandidates || 0),
     };
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : 'EXEC_FAILED' };
@@ -2046,47 +2324,89 @@ function startWaAutoGrabWatcher() {
       const snap = await whatsappView.webContents.executeJavaScript(`
         (() => {
           const main = document.querySelector('#main');
-          if (!main) return null;
+          if (!main) return { hasMain: false };
           const header = main.querySelector('header');
-          const el = header
-            ? header.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
-              header.querySelector('span[dir="auto"][title]') ||
-              header.querySelector('span[title]') ||
-              header.querySelector('div[role="button"] span[dir="auto"]')
-            : null;
-          const name = (el?.getAttribute('title') || el?.textContent || '').trim().slice(0, 60);
-          const rows = main.querySelectorAll('div[role="row"], [data-id]');
+          const bad = /^(online|typing\\.{0,3}|recording audio\\.{0,3}|click here for contact info|last seen.*|select messages)$/i;
+          let name = '';
+          if (header) {
+            const cands = [
+              header.querySelector('[data-testid="conversation-info-header-chat-title"]'),
+              header.querySelector('span[dir="auto"][title]'),
+              header.querySelector('h2'),
+              header.querySelector('div[role="button"] span[dir="auto"]'),
+              header.querySelector('span[title]'),
+              header.querySelector('span[dir="auto"]'),
+            ];
+            for (const el of cands) {
+              const raw = (el?.getAttribute?.('title') || el?.textContent || '').trim();
+              if (raw && !bad.test(raw)) {
+                name = raw.slice(0, 60);
+                break;
+              }
+            }
+          }
+          const idNodes = main.querySelectorAll('[data-id]');
+          const rows = main.querySelectorAll('div[role="row"], div.message-in, div.message-out');
+          const lastIdNode = idNodes.length > 0 ? idNodes[idNodes.length - 1] : null;
           const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
-          const lastId = lastRow
-            ? lastRow.getAttribute('data-id') || (lastRow.textContent || '').slice(0, 24)
+          const lastId = lastIdNode
+            ? lastIdNode.getAttribute('data-id') || ''
+            : lastRow
+            ? (lastRow.textContent || '').slice(0, 32)
             : '';
-          return { name, lastId, rowCount: rows.length };
+          return { hasMain: true, name, lastId, rowCount: Math.max(rows.length, idNodes.length) };
         })()
       `);
-      if (!snap || !snap.name) return;
+      if (!snap || !snap.hasMain) {
+        waAutoGrabLastChatKey = '';
+        waAutoGrabLastChatName = '';
+        waAutoGrabAttempts = 0;
+        return;
+      }
+      if (!snap.name) return;
       lastWaChatName = snap.name;
       if (!snap.rowCount || snap.rowCount === 0) return;
 
       const key = `${snap.name}::${snap.lastId}`;
+      const chatChanged = snap.name !== waAutoGrabLastChatName;
       if (key !== waAutoGrabLastChatKey) {
         waAutoGrabLastChatKey = key;
+        waAutoGrabLastChatName = snap.name;
         waAutoGrabAttempts = 0;
-        // Fast 120ms settle so chat files start arriving within half a second
-        await new Promise((r) => setTimeout(r, 120));
-      } else if (waAutoGrabAttempts >= 2) {
+        // Brief settle lets WhatsApp Web mount document cards & blob images
+        await new Promise((r) => setTimeout(r, chatChanged ? 220 : 120));
+      } else if (waAutoGrabAttempts >= 5) {
         return;
       }
 
       if (!waAutoGrabEnabled) return;
       waAutoGrabAttempts += 1;
       const res = await grabWhatsAppChatFiles({ autoMode: true });
-      if (res && res.ok && ((res.docsTriggered || 0) > 0 || (res.imagesGrabbed || 0) > 0)) {
-        waAutoGrabAttempts = 2;
+      if (!res || !res.ok) return;
+
+      const grabbedTotal = (res.docsTriggered || 0) + (res.imagesGrabbed || 0);
+      if (grabbedTotal > 0) {
+        waAutoGrabAttempts = 5;
+        emitWaAutoStatus({
+          status: 'grabbed',
+          chatName: res.chatName || snap.name,
+          count: grabbedTotal,
+          docsTriggered: res.docsTriggered || 0,
+          imagesGrabbed: res.imagesGrabbed || 0,
+        });
+      } else if (waAutoGrabAttempts === 5 && chatChanged) {
+        emitWaAutoStatus({
+          status: 'empty',
+          chatName: res.chatName || snap.name,
+          count: 0,
+          rowsCount: res.rowsCount || 0,
+          docCandidates: (res.inlineDocCandidates || 0) + (res.contextDocCandidates || 0),
+        });
       }
     } catch {
       // Ignore transient DOM state during navigation
     }
-  }, 350);
+  }, 400);
 }
 
 ipcMain.handle('printprep:grab-whatsapp-chat-files', async () => {
@@ -2097,6 +2417,8 @@ ipcMain.handle('printprep:set-whatsapp-auto-grab', (_event, enabled) => {
   waAutoGrabEnabled = Boolean(enabled);
   if (waAutoGrabEnabled) {
     waAutoGrabLastChatKey = '';
+    waAutoGrabLastChatName = '';
+    waAutoGrabAttempts = 0;
     startWaAutoGrabWatcher();
   } else {
     stopWaAutoGrabWatcher();

@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('printprepDesktop', {
   isDesktop: true,
-  appVersion: '1.4.5',
+  appVersion: '1.4.6',
   onIncomingDownloadStart: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload);
@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld('printprepDesktop', {
   getDownloadsPath: () => ipcRenderer.invoke('printprep:get-downloads-path'),
   grabWhatsAppChatFiles: () => ipcRenderer.invoke('printprep:grab-whatsapp-chat-files'),
   setWhatsAppAutoGrab: (enabled) => ipcRenderer.invoke('printprep:set-whatsapp-auto-grab', Boolean(enabled)),
+  onWhatsAppAutoStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('printprep:wa-auto-status', listener);
+    return () => ipcRenderer.removeListener('printprep:wa-auto-status', listener);
+  },
   getAppUrl: () => ipcRenderer.invoke('printprep:get-app-url'),
   saveAndLoadAppUrl: (url) => ipcRenderer.invoke('printprep:save-app-url', url),
   retryAppUrl: () => ipcRenderer.invoke('printprep:retry-app-url'),

@@ -1155,6 +1155,31 @@ export default function App() {
     void bridge.setWhatsAppAutoGrab(waAutoGrab).catch(() => {});
   }, [isDesktopApp, waAutoGrab]);
 
+  // Show live feedback when Auto-Grab grabs files or finishes scanning a chat
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    const bridge = window.printprepDesktop;
+    if (typeof bridge?.onWhatsAppAutoStatus !== 'function') return;
+    const unsub = bridge.onWhatsAppAutoStatus((info) => {
+      if (!info) return;
+      const who = info.chatName || 'WhatsApp';
+      if (info.status === 'grabbed' && (info.count || 0) > 0) {
+        showIntakeNotice(
+          lang === 'ta'
+            ? `${who}: ${info.count} ஃபைல்கள் தானாக வருகின்றன!`
+            : `${who}: Auto-grabbing ${info.count} file(s)!`
+        );
+      } else if (info.status === 'empty' && (info.docCandidates || 0) > 0) {
+        showIntakeNotice(
+          lang === 'ta'
+            ? `${who}: டாகுமெண்ட் கிடைத்தது, ஆனால் டவுன்லோட் பட்டன் தெரியவில்லை. ஒருமுறை மேனுவலாக டவுன்லோட் செய்யுங்கள்.`
+            : `${who}: Document detected, click its Download icon once to send.`
+        );
+      }
+    });
+    return () => unsub();
+  }, [isDesktopApp, lang]);
+
   const handleToggleWaQueueMode = () => {
     setWaQueueMode((prev) => {
       const next = !prev;
@@ -1181,8 +1206,8 @@ export default function App() {
     if (typeof bridge?.setWhatsAppAutoGrab !== 'function') {
       showIntakeNotice(
         lang === 'ta'
-          ? 'Auto-Grab வசதிக்கு புதிய Windows .exe v1.4.5 இன்ஸ்டால் செய்யவும்.'
-          : 'Install Windows .exe v1.4.5 to use Auto-Grab.'
+          ? 'Auto-Grab வசதிக்கு புதிய Windows .exe v1.4.6 இன்ஸ்டால் செய்யவும்.'
+          : 'Install Windows .exe v1.4.6 to use Auto-Grab.'
       );
       return;
     }
@@ -1211,8 +1236,8 @@ export default function App() {
     if (typeof bridge?.grabWhatsAppChatFiles !== 'function') {
       showIntakeNotice(
         lang === 'ta'
-          ? 'Grab Chat Files வசதிக்கு புதிய Windows .exe v1.4.5 இன்ஸ்டால் செய்யவும்.'
-          : 'Install Windows .exe v1.4.5 to use Grab Chat Files.'
+          ? 'Grab Chat Files வசதிக்கு புதிய Windows .exe v1.4.6 இன்ஸ்டால் செய்யவும்.'
+          : 'Install Windows .exe v1.4.6 to use Grab Chat Files.'
       );
       return;
     }
